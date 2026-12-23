@@ -282,6 +282,19 @@ enum PlannerPrompt {
         "Goal: \(goal)\n\nInstalled apps: \(apps.joined(separator: ", "))"
     }
 
+    /// How it goes on when a request is done.
+    static func next(goal: String) -> String {
+        """
+        The person's next request: "\(goal)"
+        It may build on what you did before, or be about something else. Your notes and the steps above may be out of date: \
+        the screen counts. Nothing you were allowed before is allowed now.
+        """
+    }
+
+    static func interrupted(_ words: String) -> String {
+        "The person interrupts and says: \"\(words)\". This goes before anything else: it may correct, add to, or replace what you were doing"
+    }
+
     /// The turn to answer now. `news` is what came of the last step.
     static func user(goal: String, news: String, notes: [String], screen: Screen, windows: [String], sees: Bool = false, picture: Bool = false) -> String {
         """
@@ -328,12 +341,19 @@ enum PlannerPrompt {
         return (page.isEmpty ? screen.elements : page).filter { $0.role != "AXImage" && !$0.label.isEmpty }.count < 8
     }
 
-    /// Room for the model's old thoughts, in characters.
-    static let maxPast = 160_000
+    /// Room for the conversation so far, in characters: some 75,000 tokens.
+    static let maxPast = 300_000
 
-    /// Long runs lose their oldest thoughts; what was done always stays.
+    /// Long conversations lose their oldest thoughts, then their oldest steps,
+    /// never how they began. A good part at once: whatever changes early on
+    /// makes the server read everything after it again.
     static func trim(_ past: inout [OpenAIModel.Turn]) {
-        guard past.reduce(0, { $0 + $1.user.count + $1.reply.count + $1.reasoning.count }) > maxPast else { return }
-        for index in past.indices.dropLast(20) { past[index].reasoning = "" }
+        func size() -> Int { past.reduce(0) { $0 + $1.user.count + $1.reply.count + $1.reasoning.count } }
+        guard size() > maxPast else { return }
+        for recent in [20, 8] {
+            for index in past.indices.dropLast(recent) { past[index].reasoning = "" }
+            if size() <= maxPast / 4 * 3 { return }
+        }
+        while past.count > 8, size() > maxPast / 2 { past.remove(at: 1) }
     }
 }

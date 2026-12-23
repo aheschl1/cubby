@@ -1,7 +1,7 @@
 {
   "uuid": "skyfall-popup@skyfall",
-  "name": "Skyfall questions",
-  "description": "Asks before Skyfall does something risky, at the top of the screen.",
+  "name": "Skyfall",
+  "description": "The bar at the top of the screen: ask Skyfall for something, watch it, answer it.",
   "shell-version": ["50"],
-  "version": 1
+  "version": 2
 }

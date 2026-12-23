@@ -27,7 +27,8 @@ public enum DesktopEntries {
         var apps: [AppRef] = []
         for folder in folders {
             for file in ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted()
-            where file.hasSuffix(".desktop") && seen.insert(file).inserted {
+            // It does not start itself.
+            where file.hasSuffix(".desktop") && file != "skyfall.desktop" && seen.insert(file).inserted {
                 guard let text = try? String(contentsOfFile: "\(folder)/\(file)", encoding: .utf8),
                     let name = visibleName(text, desktop: desktop)
                 else { continue }

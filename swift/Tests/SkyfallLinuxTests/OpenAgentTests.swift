@@ -52,7 +52,8 @@ private var shop: [JSONValue] { [
 
 private func run(
     _ planner: ScriptedPlanner, _ tools: FakeTools, picks label: String?, goal: String = "do the thing",
-    person: Person = Person(), configure: (inout AgentOptions) -> Void = { _ in }, model: PickingModel? = nil
+    person: Person = Person(), configure: (inout AgentOptions) -> Void = { _ in }, model: PickingModel? = nil,
+    after conversation: Conversation = Conversation(), inbox: Inbox = Inbox(), remember: (Conversation) -> Void = { _ in }
 ) -> Outcome {
     var options = AgentOptions()
     options.live = true
@@ -65,7 +66,7 @@ private func run(
     return Agent(
         desktop: desktop, model: model ?? PickingModel(label), options: options,
         confirm: { person.asked.append($0); return person.answer }, log: { _ in }
-    ).run(goal, planner: planner, answer: { _ in nil })
+    ).run(goal, planner: planner, after: conversation, inbox: inbox, remember: remember, answer: { _ in nil })
 }
 
 /// An agent started from a terminal, window 1, which is in front. Windows
@@ -738,7 +739,7 @@ struct OpenAgentTests {
         #expect(planner.past.map(\.reasoning) == ["reason 1", "reason 2"])
         #expect(planner.past[0].user.contains("see the catalogue") && planner.past[1].user.contains("1. click Catalogue"))
         #expect(planner.past.allSatisfy { !$0.user.contains("Wish list") } && planner.prompts[2].contains("Wish list"))
-        var long = [OpenAIModel.Turn](repeating: .init(user: "u", reply: "r", reasoning: String(repeating: "x", count: 9000)), count: 30)
+        var long = [OpenAIModel.Turn](repeating: .init(user: "u", reply: "r", reasoning: String(repeating: "x", count: 11_000)), count: 30)
         PlannerPrompt.trim(&long)
         #expect(long.filter { $0.reasoning.isEmpty }.count == 10 && long.allSatisfy { $0.reply == "r" })
     }
@@ -858,5 +859,47 @@ struct OpenAgentTests {
         #expect(linuxCombo("Ctrl+Shift+T")?.keys == "shift+ctrl+t")
         #expect(linuxCombo("Enter")?.key == "return" && linuxCombo("F5")?.key == "f5" && linuxCombo("Ctrl++")?.key == "+")
         #expect(linuxCombo("Super+L") == nil && linuxCombo("Ctrl") == nil && linuxCombo("") == nil && linuxCombo("hello") == nil)
+    }
+
+    @Test("What the person says while it thinks counts at once, and the step it was about to take does not")
+    func interrupted() {
+        let tools = FakeTools(shop), inbox = Inbox()
+        let planner = ScriptedPlanner([step("click", id: 0, target: "Catalogue"), step("click", id: 1, target: "Wish list")])
+        planner.onPlan = { if $0 == 1 { inbox.say("no, the wish list") } }
+        #expect(run(planner, tools, picks: "Wish list", inbox: inbox) == .answered("all done"))
+        #expect(tools.acted.count == 1)
+        #expect(planner.prompts[1].contains("no, the wish list") && planner.prompts[1].contains("do the thing"))
+        #expect(planner.past.count == 1 || planner.past.count == 2)
+    }
+
+    @Test("A model call that was cut off by the person does not end the run")
+    func cutOff() {
+        let inbox = Inbox(), planner = ScriptedPlanner([])
+        planner.onPlan = { if $0 == 1 { inbox.say("wait"); throw SkyfallError("cancelled") } }
+        #expect(run(planner, FakeTools(shop), picks: nil, inbox: inbox) == .answered("all done"))
+        planner.onPlan = { _ in throw SkyfallError("the server is gone") }
+        #expect(isStopped(run(planner, FakeTools(shop), picks: nil)))
+    }
+
+    @Test("A no with other words goes on with those")
+    func noButInstead() {
+        let tools = FakeTools(shop), inbox = Inbox(), person = Person()
+        person.onAsk = { inbox.say("the catalogue instead") }
+        let planner = ScriptedPlanner([step("click", id: 3, target: "Delete account"), step("click", id: 0, target: "Catalogue")])
+        #expect(run(planner, tools, picks: nil, person: person, configure: { $0.checksEveryClick = false }, model: PickingModel("Delete account"), inbox: inbox) == .answered("all done"))
+        #expect(planner.prompts[1].contains("the catalogue instead") && planner.prompts[1].contains("did not agree"))
+        #expect(tools.acted.count == 1)
+    }
+
+    @Test("The next request knows what went before, also after a stop")
+    func followsUp() {
+        var kept = Conversation()
+        _ = run(ScriptedPlanner([step("click", id: 0, target: "Catalogue"), step("done", text: "it is 12 pounds")]), FakeTools(shop), picks: "Catalogue", remember: { kept = $0 })
+        #expect(kept.past.count == 2)
+        let next = ScriptedPlanner([step("ask", text: "which?")])
+        #expect(run(next, FakeTools(shop), picks: nil, goal: "and the wish list?", after: kept, remember: { kept = $0 }) == .stopped("which?"))
+        #expect(next.past.count == 2 && next.past[0].user.contains("do the thing") && next.past[1].reply.contains("12 pounds"))
+        #expect(next.prompts[0].contains("next request: \"and the wish list?\""))
+        #expect(kept.past.count == 3 && kept.news.last?.contains("which?") == true)
     }
 }

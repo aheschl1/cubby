@@ -1,27 +1,36 @@
 import Foundation
 import SkyfallCore
 import SkyfallLinux
+import Synchronization
 
 let usage = """
     Usage: skyfall-linux [--live] [--max-steps N] [--think N] [--keyboard] [--no-terminal] [--check-all] [--careful] [--see never|needed|always] [--rules] "request"
            skyfall-linux stop     end a running request now
            skyfall-linux screen   print what the front window offers
+           skyfall-linux --bar    for the bar: requests and answers come as JSON lines
 
     Without --live nothing is clicked or typed: it prints the next step.
     --live also needs SKYFALL_LIVE_HOST set to this machine's name.
     --keyboard allows shortcuts and lists that only answer to keys; GNOME asks
     for permission the first time.
+    --continue goes on from the last request, if that was within the hour.
     --rules plans with word rules instead of the model: quick, simple requests.
     The model comes from SKYFALL_MODEL_ENDPOINT (see README).
     """
 
+/// The bar at the top of the screen, when that is what started this.
+nonisolated(unsafe) var bar: Bar?
+
 func fail(_ message: String) -> Never {
+    // `exit` would wait for the thread that reads what the bar says.
+    if let bar { bar.send("end", [("how", .string("failed")), ("text", .string(message))]); _exit(1) }
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
 }
 
 /// Unbuffered: an emergency stop must not swallow the log.
 func say(_ text: String, terminator: String = "\n") {
+    if let bar { return bar.send(text.hasPrefix(" ") ? "note" : "step", [("text", .string(text.trimmingCharacters(in: .whitespaces)))]) }
     FileHandle.standardOutput.write(Data((text + terminator).utf8))
 }
 
@@ -74,7 +83,11 @@ let popupProgram = """
     """
 
 let environment = ProcessInfo.processInfo.environment
+/// In the session's own folder, which is memory: it is gone after logging out.
+let conversationFile = environment["XDG_RUNTIME_DIR"].map { URL(fileURLWithPath: "\($0)/skyfall-conversation.json") }
 let lockPath = "\(environment["XDG_RUNTIME_DIR"] ?? "/tmp")/skyfall-linux.pid"
+/// What an interruption has to cut off.
+let openAIModels = Mutex<[OpenAIModel]>([])
 var arguments = Array(CommandLine.arguments.dropFirst())
 
 /// The running instance holds a lock on this file, so a stale number in it is
@@ -93,7 +106,7 @@ do {
     if arguments == ["stop"] { stopRunning() }
     var options = AgentOptions()
     var goal: [String] = []
-    var rules = false
+    var rules = false, continues = false
     options.maxSteps = 60
     options.sight = .needed
     options.thinking = 1500
@@ -103,6 +116,10 @@ do {
         case "--live": options.live = true
         case "--keyboard": options.keyboard = true
         case "--rules": rules = true
+        case "--continue": continues = true
+        case "--bar":
+            let inbox = Inbox(interrupt: { openAIModels.withLock { $0.forEach { $0.cancel() } } })
+            bar = Bar(inbox: inbox) { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) }
         case "--no-terminal": options.terminal = false
         case "--careful": options.careful = true
         case "--check-all": options.checksEveryClick = true
@@ -123,6 +140,15 @@ do {
         default: goal.append(argument)
         }
     }
+    if let bar {
+        guard let first = readLine().flatMap(JSON.parseOptional), let request = first.get("request")?.stringValue else { fail("The bar sent no request.") }
+        (goal, continues) = ([request], first.get("continue")?.boolValue == true)
+        Thread.detachNewThread {
+            while let line = readLine() { bar.receive(line) }
+            // The bar is gone, and with it the person's way to say stop.
+            kill(getpid(), SIGTERM)
+        }
+    }
     guard !goal.isEmpty else { fail(usage) }
     if options.live { try requireLiveHost(allowed: environment["SKYFALL_LIVE_HOST"]) }
 
@@ -139,12 +165,12 @@ do {
     let desktop = LinuxDesktop(tools: tools, reader: reader, keyboard: options.keyboard)
     Desktops.current = desktop
     // Before anything slow, while the terminal is still in front.
-    if isatty(0) == 1 {
+    if bar == nil, isatty(0) == 1 {
         desktop.findOwnWindow(
             ancestors: DesktopEntries.ancestors(),
             hidden: (environment["TMUX"] ?? environment["STY"]) != nil && environment["SSH_CONNECTION"] == nil)
     }
-    if goal == ["screen"] {
+    if bar == nil, goal == ["screen"] {
         let screen = try desktop.read()
         say("\(screen.appName): \(screen.title)")
         for element in screen.elements where element.enabled { say("  \(element.role) \"\(element.label)\"") }
@@ -159,13 +185,15 @@ do {
         try OpenAIModel(endpoint: $0, profile: .qwen, modelId: environment["SKYFALL_PLANNER_MODEL"],
             apiKey: environment["SKYFALL_PLANNER_API_KEY"], timeout: 120)
     } ?? (model as? OpenAIModel)
+    openAIModels.withLock { $0 = [model as? OpenAIModel, planner as? OpenAIModel].compactMap { $0 } }
     let agent = Agent(
         desktop: desktop, model: model, options: options,
         confirm: { step in
-            // Only a person at a terminal can agree.
-            guard isatty(0) == 1 else { return false }
             // The word rules only name the step.
             let question = step.first?.isLowercase == true ? "May I \(step)?" : step
+            if let bar { return bar.ask(question).agreed }
+            // Only a person at a terminal can agree.
+            guard isatty(0) == 1 else { return false }
             if let reply = popup(desktop, question) ?? dialog(desktop, [
                 "--question", "--no-markup", "--default-cancel", "--ok-label=Yes, do it", "--cancel-label=No, stop", "--text=\(question)",
             ]) {
@@ -180,32 +208,60 @@ do {
         },
         log: { say($0) }
     )
-    let request = goal.joined(separator: " ")
-    let outcome: Outcome
-    if let planner, !rules {
-        outcome = agent.run(request, planner: planner, answer: { question in
-            guard isatty(0) == 1 else { return nil }
-            // This one shows markup, which a "<" would break.
-            let shown = question.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            if let reply = popup(desktop, question, wantsText: true) ?? dialog(desktop, ["--entry", "--text=\(shown)"]) {
-                say("\(question)\n> \(reply.text)")
-                return reply.agreed ? reply.text : nil
-            }
-            desktop.raiseOwnWindow()
-            tcflush(0, TCIFLUSH)
-            say("\(question)\n> ", terminator: "")
-            return readLine()
-        })
-    } else {
-        outcome = agent.run(request)
+    let inbox = bar?.inbox ?? Inbox()
+    var request = goal.joined(separator: " ")
+    var conversation = continues ? conversationFile.flatMap { Conversation(file: $0, notOlderThan: 60) } ?? Conversation() : Conversation()
+    func ask(_ question: String) -> String? {
+        if let bar { return Optional(bar.ask(question, wantsText: true)).flatMap { $0.agreed ? $0.text : nil } }
+        guard isatty(0) == 1 else { return nil }
+        // This one shows markup, which a "<" would break.
+        let shown = question.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+        if let reply = popup(desktop, question, wantsText: true) ?? dialog(desktop, ["--entry", "--text=\(shown)"]) {
+            say("\(question)\n> \(reply.text)")
+            return reply.agreed ? reply.text : nil
+        }
+        desktop.raiseOwnWindow()
+        tcflush(0, TCIFLUSH)
+        say("\(question)\n> ", terminator: "")
+        return readLine()
     }
-    switch outcome {
-    case .finished: say("Finished.")
-    case .answered(let answer): say("Finished: \(answer)")
-    case .preview(let step): say("Next step (preview, nothing done): \(step)")
-    case .stopped(let reason):
-        say("Stopped: \(reason)")
-        exit(2)
+    var outcome: Outcome
+    while true {
+        if let planner, !rules {
+            outcome = agent.run(
+                request, planner: planner, after: conversation, inbox: inbox,
+                remember: {
+                    conversation = $0
+                    if options.live, bar != nil || continues, let conversationFile { conversation.save(to: conversationFile) }
+                }, answer: ask)
+        } else {
+            outcome = agent.run(request)
+        }
+        // Something said in its last moment is the next request.
+        let words = inbox.take()
+        guard !words.isEmpty else { break }
+        request = words.joined(separator: "\n")
+    }
+    if let bar {
+        let (how, text) = switch outcome {
+        case .finished: ("finished", "")
+        case .answered(let answer): ("finished", answer)
+        case .preview(let step): ("finished", step)
+        case .stopped(let reason): ("stopped", reason)
+        }
+        tools.close()
+        reader.close()
+        bar.send("end", [("how", .string(how)), ("text", .string(text))])
+        _exit(0)
+    } else {
+        switch outcome {
+        case .finished: say("Finished.")
+        case .answered(let answer): say("Finished: \(answer)")
+        case .preview(let step): say("Next step (preview, nothing done): \(step)")
+        case .stopped(let reason):
+            say("Stopped: \(reason)")
+            exit(2)
+        }
     }
     tools.close()
     reader.close()

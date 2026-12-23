@@ -27,15 +27,37 @@ extension Agent {
     static let hardThinking = 3000
 
     /// `answer` gets the person's reply to a question; nil when nobody is
-    /// there.
-    public func run(_ goal: String, planner: any PlannerModel, answer: (String) -> String?) -> Outcome {
+    /// there. `conversation` is what went before; it is kept up to date in
+    /// `remember` all the time, since a run may be ended at any moment.
+    public func run(
+        _ request: String, planner: any PlannerModel, after conversation: Conversation = Conversation(), inbox: Inbox = Inbox(),
+        remember: (Conversation) -> Void = { _ in }, answer: (String) -> String?
+    ) -> Outcome {
+        var latest = conversation
+        let outcome = work(request, planner: planner, after: conversation, inbox: inbox, remember: { latest = $0; remember($0) }, answer: answer)
+        if case .stopped(let reason) = outcome { latest.news.append("That request ended without being finished: \(reason)") }
+        remember(latest)
+        return outcome
+    }
+
+    private func work(
+        _ request: String, planner: any PlannerModel, after conversation: Conversation, inbox: Inbox,
+        remember: (Conversation) -> Void, answer: (String) -> String?
+    ) -> Outcome {
         do {
+            var goal = request
             let apps = desktop.apps().filter { options.terminal || !isTerminalApp($0.name) && !isTerminalApp($0.bundleId) }
             // Browsers fill in their tree only once somebody asks for it.
             var screen = try settled(after: nil, mayLeave: true)
-            var past: [OpenAIModel.Turn] = [], notes: [String] = []
+            var past = conversation.past, notes = conversation.notes
             /// What happened since the planner was last asked.
-            var history = [PlannerPrompt.opening(goal: goal, apps: apps.map(\.name))]
+            var history = conversation.news
+                + [past.isEmpty ? PlannerPrompt.opening(goal: goal, apps: apps.map(\.name)) : PlannerPrompt.next(goal: goal)]
+            func keep(_ news: [String]) {
+                var now = Conversation()
+                (now.past, now.notes, now.news) = (past, notes, news)
+                remember(now)
+            }
             var stumbled = false, asksToSee = false
             /// Think hard about the next step: at the start, and when it wants to finish.
             var ponders = options.careful, checked = !options.careful
@@ -78,6 +100,7 @@ extension Agent {
             /// Names it has seen, and those it was told about.
             var names = Names(), doubted: Set<String> = []
             names.learn(goal)
+            for turn in past { names.learn(turn.user) }
             /// What to tell the planner about a name it seems to have made up.
             func doubt(_ text: String) -> String? {
                 guard let name = names.mixedUp(in: text), doubted.insert(name.said).inserted else { return nil }
@@ -104,6 +127,18 @@ extension Agent {
                 if !reject(reason) { throw HardStop(message) }
             }
             while true {
+                inbox.waitWhilePaused()
+                let words = inbox.take()
+                if !words.isEmpty {
+                    let said = words.joined(separator: "\n")
+                    log("   you said: \(said)")
+                    history.append(PlannerPrompt.interrupted(said) + dropQueue())
+                    goal += "\", and since then: \"\(said)"
+                    names.learn(said)
+                    // What was agreed to or did not work before may be different now.
+                    (agreed, futile, taken, seen, rejected, stumbled) = ([:], [], [:], [:], 0, false)
+                    screen = try look()
+                }
                 guard steps < options.maxSteps else { return .stopped("That was \(steps) steps, the most I take.") }
                 var step: Proposal, hadPicture = false
                 let follows = !queue.isEmpty
@@ -125,6 +160,7 @@ extension Agent {
                     seen[screen.state, default: 0] += 1
                     names.learn(screen)
                     PlannerPrompt.trim(&past)
+                    keep(history)
                     let news = history.joined(separator: "\n")
                     let sight = options.sight == .always
                         || sees && (asksToSee || stumbled || rejected > 0 || PlannerPrompt.saysLittle(screen))
@@ -132,16 +168,22 @@ extension Agent {
                     let picture = sight ? try? desktop.screenshot().file : nil
                     defer { if let picture { try? FileManager.default.removeItem(at: picture) } }
                     asksToSee = false
-                    var turn = try planner.plan(
-                        system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
-                        user: PlannerPrompt.user(
-                            goal: goal, news: news, notes: notes, screen: screen, windows: try desktop.windowTitles(),
-                            sees: sees, picture: picture != nil),
-                        image: picture, schema: Proposal.schema(sees: sees),
-                        // Quick while all goes well; it thinks once something did not.
-                        thinking: ponders ? Self.hardThinking : rejected > 0 || stumbled || seen[screen.state]! > Self.maxRepeats
-                            ? max(Self.thinking, options.thinking) : options.thinking
-                    )
+                    let windows = try desktop.windowTitles()
+                    var turn: OpenAIModel.Turn
+                    do {
+                        turn = try planner.plan(
+                            system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
+                            user: PlannerPrompt.user(
+                                goal: goal, news: news, notes: notes, screen: screen, windows: windows,
+                                sees: sees, picture: picture != nil),
+                            image: picture, schema: Proposal.schema(sees: sees),
+                            // Quick while all goes well; it thinks once something did not.
+                            thinking: ponders ? Self.hardThinking : rejected > 0 || stumbled || seen[screen.state]! > Self.maxRepeats
+                                ? max(Self.thinking, options.thinking) : options.thinking
+                        )
+                    } catch where inbox.hasWords { continue }
+                    // It did not know yet what the person has said since.
+                    if inbox.hasWords { continue }
                     (stumbled, ponders) = (false, false)
                     guard let planned = try? Proposal(json: turn.reply) else {
                         try reject("that reply was not a step: \(turn.reply.suffix(160))", orStop: "The planner gives no usable step.")
@@ -154,6 +196,7 @@ extension Agent {
                     history = []
                     if !step.thought.isEmpty { log("   \(step.thought)") }
                     if !step.note.isEmpty, !notes.contains(step.note) { notes.append(step.note) }
+                    keep(["The person stopped you during that step. All of it, a part or nothing may have been done"])
                     for next in step.then {
                         let id = next.id ?? -1
                         guard id < 0 || screen.elements.indices.contains(id) else { break }
@@ -174,7 +217,10 @@ extension Agent {
                     guard reject("done needs the answer or a summary in \"text\"") else { return .answered(step.thought) }
                     continue
                 case .ask:
-                    guard options.live, let reply = desktop.whileAsking({ answer(step.text) }), !reply.isEmpty else { return .stopped(step.text) }
+                    guard options.live, let reply = desktop.whileAsking({ answer(step.text) }), !reply.isEmpty else {
+                        if inbox.hasWords { continue }
+                        return .stopped(step.text)
+                    }
                     history.append("asked \"\(step.text)\", the person said \"\(reply)\"")
                     names.learn(reply)
                     screen = try look()
@@ -252,7 +298,11 @@ extension Agent {
                     let twins = screen.elements.filter {
                         $0.enabled && $0.role == element.role && $0.label == element.label && $0.node?.row == element.node?.row
                     }
-                    let p = twins.count == 1 ? try checkedPick(element, as: step.target, on: screen) : nil
+                    let p: Double?
+                    do { p = twins.count == 1 ? try checkedPick(element, as: step.target, on: screen) : nil } catch where inbox.hasWords {
+                        history.append("NOT DONE: click \(element.label)")
+                        continue
+                    }
                     guard let p else {
                         let why = twins.count > 1
                             ? "there are \(twins.count) of \"\(element.label)\" that look the same to me"
@@ -285,11 +335,16 @@ extension Agent {
                 let asked = "\(question)\u{1f}\(screen.windowId)\u{1f}\(screen.title)"
                 if risky, agreed[asked].map({ steps - $0 <= 2 }) != true {
                     if unclear.contains(done) { hints.append("Skyfall tried this before and saw it fail, but it may have worked. Check before you say yes.") }
-                    guard desktop.whileAsking({ confirm(self.question(action, step, on: screen, notes: hints)) }) else { return .stopped("Not confirmed: \(done)") }
+                    guard desktop.whileAsking({ confirm(self.question(action, step, on: screen, notes: hints)) }) else {
+                        guard inbox.hasWords else { return .stopped("Not confirmed: \(done)") }
+                        history.append("NOT DONE: \(done): the person did not agree to it")
+                        continue
+                    }
                     // Going to the terminal and back may close the menu it is in.
                     agreed[asked] = steps
                 }
 
+                inbox.waitWhilePaused()
                 let now = try look()
                 let closed = now.pid != screen.pid && screen.windowId != 0 && !desktop.isWindowOpen(screen.windowId)
                 guard now.pid == screen.pid || closed || opened.contains(DesktopEntries.bareId(now.appId)) else {
@@ -312,14 +367,22 @@ extension Agent {
                     try reject("\(done): \(stale)", orStop: "The screen keeps changing: \(stale)")
                     continue
                 }
-                log("\(steps + 1). \(done)\(sure)")
-                steps += 1
-                agreed[asked] = nil
-                if !follows { taken[began.key + screen.state, default: 0] += 1 }
-                if case .open(let app) = current { opened.insert(DesktopEntries.bareId(app.bundleId)) }
                 do {
-                    try performOpen(current, step.kind, submit: step.submit, on: now)
-                    if step.submit { try submitTyped(current, after: now) }
+                    let acted: Void? = try inbox.act {
+                        log("\(steps + 1). \(done)\(sure)")
+                        steps += 1
+                        agreed[asked] = nil
+                        if !follows { taken[began.key + screen.state, default: 0] += 1 }
+                        if case .open(let app) = current { opened.insert(DesktopEntries.bareId(app.bundleId)) }
+                        try performOpen(current, step.kind, submit: step.submit, on: now)
+                        if step.submit { try submitTyped(current, after: now) }
+                    }
+                    guard acted != nil else {
+                        history.append("NOT DONE: \(done), because the person had something to say\(dropQueue())")
+                        inbox.waitWhilePaused()
+                        screen = try look()
+                        continue
+                    }
                 } catch let stop as HardStop {
                     throw stop
                 } catch {

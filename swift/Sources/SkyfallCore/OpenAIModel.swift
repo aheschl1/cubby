@@ -70,6 +70,9 @@ public final class OpenAIModel: Model, @unchecked Sendable {
 
     deinit { session.invalidateAndCancel() }
 
+    /// End the request that is under way; its caller gets an error.
+    public func cancel() { session.getAllTasks { $0.forEach { $0.cancel() } } }
+
     // MARK: Model
 
     public func ensureReady() throws -> Double { loadMs }
