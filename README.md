@@ -483,7 +483,9 @@ for another way. `--rules` uses the word rules of `NextStep.swift` instead.
 - It asks before anything that sends, buys, deletes, installs or closes, before
   writing over a longer text, and before every click on something it only sees
   in a screenshot.
-- It never types passwords or into terminals, and stops at system prompts.
+- It never types passwords, and stops at system prompts.
+- It may run commands in a terminal, but none with `sudo` or that wipe things.
+  `--no-terminal` keeps it out of terminals altogether.
 - `SKYFALL_PLANNER_ENDPOINT` (with `SKYFALL_PLANNER_MODEL` and
   `SKYFALL_PLANNER_API_KEY`) sends planning to another server, under the same
   loopback-only rule. That server sees the text of your windows.

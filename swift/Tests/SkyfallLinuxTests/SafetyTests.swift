@@ -13,6 +13,7 @@ let acting: Set<String> = ["perform_action", "set_value", "type_text", "press_ke
 final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     var tree: [JSONValue]
     var window = (id: 1, pid: 999_999, app: "org.example.Shop.desktop", title: "Shop")
+    var hasWindow = true
     var others: [(id: Int, pid: Int, app: String)] = []
     /// What the shell shows, or the error of a screen that was not read whole.
     var dialogs: () throws -> [String] = { [] }
@@ -49,6 +50,7 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     func call(_ tool: String, _ arguments: [(String, JSONValue)]) throws -> JSONValue {
         calls.append((tool, .object(arguments)))
         switch tool {
+        case "focused_window" where !hasWindow: return .object([("focused_window", .null)])
         case "focused_window":
             return .object([("focused_window", json(window.id, window.pid, window.app, window.title))])
         case "list_windows":
@@ -92,7 +94,7 @@ final class PickingModel: Model {
 
     let name = "fake"
     let loadMs = 0.0
-    var profile: ModelProfile { .qwen }
+    var profile = ModelProfile.qwen
     func ensureReady() throws -> Double { 0 }
     func prepare(_ elements: [ModelElement]) throws -> Double { 0 }
     func prepareShuffled(_ elements: [ModelElement]) throws -> Double { 0 }

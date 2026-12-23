@@ -85,7 +85,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
         SPI = "org.a11y.atspi."
         BITS = {1: "active", 3: "busy", 4: "checked", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded",
                 11: "focusable", 12: "focused", 16: "modal", 17: "multi-line", 20: "pressed", 22: "selectable",
-                23: "selected", 24: "sensitive", 25: "showing", 32: "indeterminate", 41: "checkable",
+                23: "selected", 24: "sensitive", 25: "showing", 30: "visible", 32: "indeterminate", 41: "checkable",
                 42: "has-popup", 43: "read-only"}
         missed = []
 
@@ -112,8 +112,10 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
             bits = reply[0][0] | reply[0][1] << 32 if reply else 0
             return [name for bit, name in BITS.items() if bits >> bit & 1]
 
-        def walk(roots, budget=6000):
-            """The showing nodes below `roots`, breadth first, then put in reading order."""
+        def walk(roots, budget=6000, unseen=3000):
+            """The showing nodes below `roots`, breadth first, then put in reading order. Of a web page also
+            what is scrolled away, as long as there are not too many: a page may even call a list hidden
+            whose items show."""
             level = [(root, None) for root in roots]
             nodes = []
             while level:
@@ -125,10 +127,12 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 for i, (target, parent) in enumerate(level):
                     state, role, kids, faces, name = (replies[i + k * n] for k in range(5))
                     shown = states(state)
-                    if not role or (parent is not None and "showing" not in shown):
+                    page = parent is not None and (parent["page"] or parent["role"] == "document web")
+                    if not role or (parent is not None and "showing" not in shown
+                                    and not (page and "visible" in shown and len(nodes) < unseen)):
                         continue
                     node = {"target": target, "parent": parent, "states": shown, "role": role[0],
-                            "name": name[0] if name else "", "faces": faces[0] if faces else [], "kids": []}
+                            "name": name[0] if name else "", "faces": faces[0] if faces else [], "kids": [], "page": page}
                     if parent is not None:
                         parent["kids"].append(node)
                     nodes.append(node)
@@ -194,6 +198,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
             return [app for app, found in zip(children, pids) if found and found[0] == pid]
 
         def read(pid, title):
+            if not pid: return []
             windows = [w for app in apps(pid) for reply in batch([accessible(app, "GetChildren")]) if reply
                        for w in reply[0]]
             n = len(windows)
@@ -207,8 +212,9 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 front = [w for w in shown if w[2] == title]
             if len(front) != 1 and len(shown) == 1:
                 front = shown
+            # It does not describe itself to accessibility tools: only a picture tells.
             if len(front) != 1:
-                raise RuntimeError("it does not describe itself to accessibility tools")
+                return []
             # A menu that is open is a window of its own in older toolkits.
             menus = [w for w in shown if w is not front[0] and "menu" in w[3]]
             top = []
@@ -227,7 +233,9 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                     if node.get(key): item[key] = node[key]
                 if node.get("actions"): item["actions"] = [action[0] for action in node["actions"]]
                 if node.get("bounds"): item["bounds"] = dict(zip(("x", "y", "width", "height"), node["bounds"]))
-                if node.get("text"): item["text"] = {"content": node["text"][:2000]}
+                if node.get("text"): item["text"] = {
+                    # The end of a terminal is what counts.
+                    "content": node["text"].rstrip()[-4000:] if node["role"] == "terminal" else node["text"][:2000]}
                 if node.get("selected"): item["selected"] = node["selected"]
                 for key in ("value", "min", "max"):
                     if node.get(key) is not None: item[key] = node[key]

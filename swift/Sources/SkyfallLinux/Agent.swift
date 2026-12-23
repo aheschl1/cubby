@@ -12,6 +12,17 @@ public struct AgentOptions: Sendable {
     /// Off: say what the next step would be and stop.
     public var live = false
     public var maxSteps = 15
+    /// The picker has to agree with every click the open planner wants, not
+    /// only with the risky ones.
+    public var checksEveryClick = false
+    /// Whether the open planner may work in terminals.
+    public var terminal = true
+    /// When the open planner gets a picture of the screen beside the list.
+    /// `needed`: it asked, the last step went wrong, or the window says little.
+    public enum Sight: String, Sendable { case never, needed, always }
+    public var sight = Sight.never
+    /// Tokens the open planner may think with on every step.
+    public var thinking = 0
     /// Let keys go through the desktop's keyboard portal.
     public var keyboard = false
     /// How long a screen has to hold still, and how long to wait for that.
@@ -55,6 +66,8 @@ func withoutArticle(_ request: String, apps: [AppRef]) -> String {
 public final class Agent {
     /// No pick below this is acted on, first step or not.
     static let confidence = 0.9
+    /// The one its model was calibrated to, else that.
+    var cutoff: Double { model.profile.minimumConfidence > 0 ? model.profile.minimumConfidence : Self.confidence }
 
     let desktop: LinuxDesktop
     let model: any Model
@@ -80,9 +93,9 @@ public final class Agent {
             while true {
                 let planned = try planNextStep(
                     goal: goal, done: done, elements: screen.elements, appName: screen.appName,
-                    model: model, threshold: Self.confidence
+                    model: model, threshold: cutoff
                 )
-                if let p = planned.p, p < Self.confidence, !isEnd(planned.step) {
+                if let p = planned.p, p < cutoff, !isEnd(planned.step) {
                     return .stopped("I'm not sure enough about the next step.")
                 }
                 let action: PlannedAction
@@ -259,7 +272,9 @@ public final class Agent {
                 Thread.sleep(forTimeInterval: options.settle)
             }
         }
-        return try desktop.read()
+        do { return try desktop.read() } catch let stop as HardStop { throw stop } catch {
+            do { return try desktop.readEmpty() } catch let stop as HardStop { throw stop } catch _ { throw error }
+        }
     }
 
     /// The screen once it holds still. Only opening an app may change which
@@ -275,7 +290,7 @@ public final class Agent {
                 throw SkyfallError("Another app came to the front.")
             }
             // Nothing to see yet may only mean that it takes a moment.
-            let waiting = next.busy || before?.content == next.content && Date() < patience
+            let waiting = next.busy || next.elements.isEmpty && Date() < patience || before?.content == next.content && Date() < patience
             if let last, last.windowId == next.windowId,
                 !waiting && last.state == next.state || Date() > deadline {
                 return next

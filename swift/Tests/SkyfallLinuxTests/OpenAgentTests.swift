@@ -11,15 +11,20 @@ import Testing
 private final class ScriptedPlanner: PlannerModel {
     var steps: [String]
     var prompts: [String] = []
+    var past: [OpenAIModel.Turn] = []
     var thinking: [Int] = []
+    var pictures: [Bool] = []
     var onPlan: (Int) throws -> Void = { _ in }
     init(_ steps: [String]) { self.steps = steps }
 
-    func plan(system: String, user: String, schema: JSONValue, thinking: Int) throws -> String {
+    func plan(system: String, past: [OpenAIModel.Turn], user: String, image: URL?, schema: JSONValue, thinking: Int) throws -> OpenAIModel.Turn {
         self.thinking.append(thinking)
+        self.past = past
+        pictures.append(image != nil)
         prompts.append(user)
         try onPlan(prompts.count)
-        return steps.isEmpty ? step("done", text: "all done") : steps.removeFirst()
+        let reply = steps.isEmpty ? step("done", text: "all done") : steps.removeFirst()
+        return OpenAIModel.Turn(user: user, reply: reply, reasoning: "reason \(prompts.count)")
     }
 }
 
@@ -46,6 +51,7 @@ private func run(
     options.keyboard = true
     options.settle = 0
     options.settleLimit = 0
+    options.checksEveryClick = true
     configure(&options)
     let desktop = LinuxDesktop(tools: tools, reader: tools, apps: [], keyboard: options.keyboard, launch: { _ in })
     return Agent(
@@ -81,6 +87,48 @@ struct OpenAgentTests {
             #expect(isStopped(run(ScriptedPlanner(again), tools, picks: nil, model: model)))
             #expect(tools.acted.isEmpty)
         }
+    }
+
+    @Test("An ordinary click needs no second opinion, a risky one does")
+    func lightCheck() {
+        for (label, acts) in [("Catalogue", true), ("Delete everything", false)] {
+            let tools = FakeTools([control(1, "button", label), control(2, "button", "Other")]), person = Person()
+            person.answer = true
+            _ = run(ScriptedPlanner([step("click", id: 0, target: label)]), tools, picks: "Other", person: person, configure: { $0.checksEveryClick = false })
+            #expect(tools.acted.isEmpty == !acts)
+        }
+    }
+
+    @Test("A model is held to the cutoff it was calibrated to")
+    func cutoffs() {
+        for (profile, p, acts) in [(ModelProfile.qwen, 0.8, false), (.muse, 0.8, true), (.muse, 0.6, false), (.gemma, 0.8, false)] {
+            let tools = FakeTools(shop), model = PickingModel("Catalogue")
+            (model.profile, model.p) = (profile, p)
+            _ = run(ScriptedPlanner([step("click", id: 0, target: "Catalogue")]), tools, picks: nil, model: model)
+            #expect(tools.acted.isEmpty == !acts)
+        }
+    }
+
+    @Test("Typing without a field goes to what has the focus, never to a password")
+    func typesAtFocus() {
+        let tools = FakeTools([control(1, "table cell", "B2", states: ["focused", "focusable"], action: nil)]), person = Person()
+        person.answer = true
+        #expect(run(ScriptedPlanner([step("type", text: "4\t5\n")]), tools, picks: nil, person: person) == .answered("all done"))
+        #expect(tools.acted == ["type_text", "press_key", "type_text", "press_key"])
+        let secret = FakeTools([control(1, "password text", "Password", states: ["focused", "editable"])])
+        _ = run(ScriptedPlanner([step("type", text: "hunter2")]), secret, picks: nil, person: person)
+        #expect(secret.acted.isEmpty)
+    }
+
+    @Test("With no window in front it goes on by keys; a prompt still ends it")
+    func emptyDesktop() {
+        let tools = FakeTools([]), planner = ScriptedPlanner([step("press", text: "Escape")])
+        tools.hasWindow = false
+        #expect(run(planner, tools, picks: nil) == .answered("all done"))
+        #expect(tools.acted == ["press_key"] && planner.prompts[0].contains("no window in front"))
+        let locked = FakeTools([])
+        (locked.hasWindow, locked.dialogs) = (false, { ["locked"] })
+        #expect(isStopped(run(ScriptedPlanner([step("press", text: "Escape")]), locked, picks: nil)) && locked.acted.isEmpty)
     }
 
     @Test("Ids that are not there, not usable or passwords")
@@ -209,17 +257,37 @@ struct OpenAgentTests {
         #expect(tools.acted.count == person.asked.count)
     }
 
-    @Test("Terminals and shell commands")
-    func terminals() {
-        let tools = FakeTools([control(1, "text box", "Terminal", states: ["editable", "multi-line", "focused"], action: nil)])
-        tools.window.app = "org.gnome.Ptyxis.desktop"
-        let person = Person()
-        person.answer = true
-        for proposal in [step("type", id: 0, text: "ls"), step("press", text: "Enter"), step("press", text: "l")] {
-            #expect(isStopped(run(ScriptedPlanner([String](repeating: proposal, count: 9)), tools, picks: nil, person: person)))
+    @Test("A picture comes when it asks, after a step that went wrong, always, or never")
+    func pictures() {
+        let words = (0..<9).map { control($0 + 1, "button", "Item \($0)") }
+        func seen(_ sight: AgentOptions.Sight, _ controls: [JSONValue], _ steps: [String]) -> [Bool] {
+            let planner = ScriptedPlanner(steps)
+            _ = run(planner, FakeTools(controls), picks: "Item 0", configure: { $0.sight = sight })
+            return planner.pictures
         }
-        #expect(isStopped(run(ScriptedPlanner([step("type", id: 2, text: "sudo rm -rf /")]), FakeTools(shop), picks: nil, person: person)))
-        #expect(tools.acted.isEmpty)
+        let wrong = step("click", id: 99, target: "nowhere")
+        #expect(seen(.needed, words, [step("see")]) == [false, true])
+        #expect(seen(.needed, words, [wrong]) == [false, true])
+        #expect(seen(.needed, Array(words.prefix(2)), []) == [true])
+        #expect(seen(.always, words, []) == [true])
+        #expect(seen(.never, Array(words.prefix(2)), [wrong]) == [false, false])
+    }
+
+    @Test("In a terminal a command is typed and run, never sudo or two lines at once")
+    func terminals() {
+        func shell() -> FakeTools {
+            let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
+            tools.window.app = "org.gnome.Ptyxis.desktop"
+            return tools
+        }
+        let tools = shell(), person = Person()
+        #expect(run(ScriptedPlanner([step("type", id: 0, text: "ls ~/Documents\n")]), tools, picks: nil, person: person) == .answered("all done"))
+        #expect(tools.acted == ["type_text", "press_key"] && person.asked.isEmpty)
+        for command in ["sudo ls", "rm -rf /", "ls\nwhoami", "ls\t"] {
+            let tools = shell()
+            _ = run(ScriptedPlanner([step("type", id: 0, text: command)]), tools, picks: nil, person: person)
+            #expect(tools.acted.isEmpty)
+        }
     }
 
     @Test("A click by sight is always confirmed")
@@ -275,6 +343,85 @@ struct OpenAgentTests {
         #expect(Roles.elements(cards).filter { $0.label == "Choose" }.map { $0.node?.row } == ["Basic plan", "Pro plan"])
     }
 
+    @Test("Twins without a block of their own are told apart by their line, unless they share it")
+    func sameLine() {
+        func at(_ node: JSONValue, _ x: Double, _ y: Double) -> JSONValue {
+            guard case .object(let fields) = node else { return node }
+            return .object(fields.filter { $0.0 != "bounds" } + [("bounds", .object([
+                ("x", .number(x)), ("y", .number(y)), ("width", .number(50)), ("height", .number(20)),
+            ]))])
+        }
+        let table = [
+            at(control(1, "label", "Kestrel", action: nil), 0, 100), at(control(2, "link", "Dispute"), 200, 101),
+            at(control(3, "label", "Papaya", action: nil), 0, 140), at(control(4, "link", "Dispute"), 200, 141),
+        ]
+        #expect(Roles.elements(table).filter { $0.label == "Dispute" }.map { $0.node?.row } == ["Kestrel", "Papaya"])
+        let shared = [at(control(1, "label", "Kestrel", action: nil), 0, 100), at(control(2, "link", "Go"), 90, 100), at(control(3, "link", "Go"), 200, 100)]
+        #expect(Roles.elements(shared).filter { $0.label == "Go" }.allSatisfy { $0.node?.row == nil })
+    }
+
+    @Test("What is scrolled away in a page is read; hidden parts of an app are not")
+    func scrolledAway() {
+        func hidden(_ node: JSONValue) -> JSONValue {
+            guard case .object(let fields) = node else { return node }
+            return .object(fields.map { $0.0 == "states" ? ("states", .array([.string("visible"), .string("sensitive")])) : $0 })
+        }
+        let tree = [
+            hidden(control(1, "button", "Other tab")), control(2, "document web", "Results", action: nil),
+            hidden(control(3, "list", "", parent: 2, action: nil)), control(4, "link", "Motor", parent: 3),
+            hidden(control(5, "link", "Battery", parent: 3)),
+        ]
+        #expect(Roles.elements(tree).map(\.label) == ["Motor", "Battery"])
+    }
+
+    @Test("A long page is cut around what is in view")
+    func longPage() {
+        let nodes = (0..<900).map { index -> JSONValue in
+            guard case .object(let fields) = control(index + 2, "link", "Item \(index)", parent: 1) else { return .null }
+            let states: [JSONValue] = (400..<410).contains(index) ? [.string("showing"), .string("sensitive")] : [.string("visible"), .string("sensitive")]
+            return .object(fields.map { $0.0 == "states" ? ("states", .array(states)) : $0 })
+        }
+        let elements = Roles.elements([control(1, "document web", "Page", action: nil)] + nodes)
+        let text = PlannerPrompt.describe(Screen(windowId: 1, pid: 1, appId: "", appName: "", title: "", elements: elements))
+        #expect(text.contains("\"Item 405\"") && text.contains("\"Item 500\"") && !text.contains("\"Item 899\""))
+        #expect(text.split(separator: "\n").count == PlannerPrompt.maxLines + 2 && text.contains("[405]"))
+    }
+
+    @Test("Going back and forth between two screens ends, and the planner hears of it")
+    func backAndForth() {
+        let tools = FakeTools(shop)
+        let other = [control(1, "button", "Back")]
+        let model = PickingModel("Catalogue")
+        tools.onAct = { tools, _ in
+            tools.tree = tools.tree.count == 1 ? shop : other
+            model.label = tools.tree.count == 1 ? "Back" : "Catalogue"
+        }
+        let there = step("click", id: 0, target: "Catalogue"), back = step("click", id: 0, target: "Back")
+        let planner = ScriptedPlanner([there, back, there, back] + [String](repeating: there, count: 9))
+        #expect(isStopped(run(planner, tools, picks: nil, model: model)))
+        #expect(tools.acted.count == 4)
+        #expect(planner.prompts[5].contains("came back to it") && planner.thinking[5] > 0)
+    }
+
+    @Test("Its replies and full reasoning stay in the conversation, old screens do not")
+    func conversation() {
+        let planner = ScriptedPlanner([step("click", id: 0, target: "Catalogue"), step("click", id: 99, target: "x")])
+        _ = run(planner, FakeTools(shop), picks: "Catalogue", goal: "see the catalogue")
+        #expect(planner.past.map(\.reasoning) == ["reason 1", "reason 2"])
+        #expect(planner.past[0].user.contains("see the catalogue") && planner.past[1].user.contains("1. click Catalogue"))
+        #expect(planner.past.allSatisfy { !$0.user.contains("Wish list") } && planner.prompts[2].contains("Wish list"))
+        var long = [OpenAIModel.Turn](repeating: .init(user: "u", reply: "r", reasoning: String(repeating: "x", count: 9000)), count: 30)
+        PlannerPrompt.trim(&long)
+        #expect(long.filter { $0.reasoning.isEmpty }.count == 10 && long.allSatisfy { $0.reply == "r" })
+    }
+
+    @Test("Done without an answer goes back to the planner")
+    func emptyAnswer() {
+        let planner = ScriptedPlanner([step("done")])
+        #expect(run(planner, FakeTools(shop), picks: nil) == .answered("all done"))
+        #expect(planner.prompts[1].contains("needs the answer"))
+    }
+
     @Test("An open menu is not offered beside its items")
     func openMenu() {
         let menu = [control(1, "menu", "High"), control(2, "menu item", "Low", parent: 1), control(3, "menu item", "High", parent: 1)]
@@ -316,6 +463,9 @@ struct OpenAgentTests {
         let planner = ScriptedPlanner([step("click", id: 99, target: "x"), step("click", id: 0, target: "Catalogue")])
         _ = run(planner, FakeTools(shop), picks: "Catalogue")
         #expect(planner.thinking[0] == 0 && planner.thinking[1] > 0)
+        let eager = ScriptedPlanner([step("click", id: 0, target: "Catalogue")])
+        _ = run(eager, FakeTools(shop), picks: "Catalogue", configure: { $0.thinking = 300 })
+        #expect(eager.thinking[0] == 300)
     }
 
     @Test("A nameless button asks first, a nameless slider is set by value")
@@ -329,13 +479,13 @@ struct OpenAgentTests {
         #expect(slider.acted == ["set_value"])
     }
 
-    @Test("Nothing at all is done in a terminal, however it got there")
+    @Test("With terminals switched off nothing at all is done in one, however it got there")
     func inTerminal() {
         let tools = FakeTools([control(1, "button", "New Tab")]), person = Person()
         tools.window.app = "org.gnome.Ptyxis.desktop"
         person.answer = true
         for proposal in [step("click", id: 0, target: "New Tab"), step("look", target: "the prompt"), step("scroll", text: "down")] {
-            _ = run(ScriptedPlanner([proposal]), tools, picks: "New Tab", person: person)
+            _ = run(ScriptedPlanner([proposal]), tools, picks: "New Tab", person: person, configure: { $0.terminal = false })
         }
         #expect(tools.acted.isEmpty && person.asked.isEmpty)
     }

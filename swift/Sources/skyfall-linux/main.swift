@@ -3,7 +3,7 @@ import SkyfallCore
 import SkyfallLinux
 
 let usage = """
-    Usage: skyfall-linux [--live] [--max-steps N] [--keyboard] [--rules] "request"
+    Usage: skyfall-linux [--live] [--max-steps N] [--think N] [--keyboard] [--no-terminal] [--check-all] [--see never|needed|always] [--rules] "request"
            skyfall-linux stop     end a running request now
            skyfall-linux screen   print what the front window offers
 
@@ -45,16 +45,29 @@ do {
     var options = AgentOptions()
     var goal: [String] = []
     var rules = false
-    options.maxSteps = 30
+    options.maxSteps = 60
+    options.sight = .needed
+    options.thinking = 1500
     while !arguments.isEmpty {
         let argument = arguments.removeFirst()
         switch argument {
         case "--live": options.live = true
         case "--keyboard": options.keyboard = true
         case "--rules": rules = true
+        case "--no-terminal": options.terminal = false
+        case "--check-all": options.checksEveryClick = true
+        case "--see":
+            guard let sight = arguments.first.flatMap(AgentOptions.Sight.init) else { fail(usage) }
+            options.sight = sight
+            arguments.removeFirst()
         case "--max-steps":
-            guard let count = arguments.first.flatMap(Int.init), (1...50).contains(count) else { fail(usage) }
+            guard let count = arguments.first.flatMap(Int.init), (1...200).contains(count) else { fail(usage) }
             options.maxSteps = count
+            arguments.removeFirst()
+        // Normally it thinks only after a step went wrong.
+        case "--think":
+            guard let count = arguments.first.flatMap(Int.init), (0...4000).contains(count) else { fail(usage) }
+            options.thinking = count
             arguments.removeFirst()
         case _ where argument.hasPrefix("-"): fail(usage)
         default: goal.append(argument)

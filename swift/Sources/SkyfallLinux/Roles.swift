@@ -22,9 +22,13 @@ public final class Node: ElementHandle, @unchecked Sendable {
     var range: String?
     /// It has no name; its label only says what kind of control it is.
     var isNameless = false
+    /// A shell's screen: what is typed there runs.
+    var isTerminal = false
     /// A longer text than a label has room for.
     var fullText: String?
 
+    /// In view, and not scrolled away in its page.
+    var isShowing: Bool { states.contains("showing") }
     /// No action of its own, but a person could click it.
     var needsPointer: Bool { clickAction == nil && states.contains("focusable") }
 
@@ -132,13 +136,16 @@ enum Roles {
         var origin: [Int] = []
         for node in tree {
             let states = Set(node.get("states")?.arrayValue?.compactMap(\.stringValue) ?? [])
-            guard let ref = node.get("object_ref")?.stringValue, states.contains("showing") else { continue }
+            guard let ref = node.get("object_ref")?.stringValue else { continue }
             let atspi = role(node)
             let secure = atspi == "password text"
-            let above = parents(node)
+            let above = parents(node), inPage = above.contains { role($0) == "document web" }
+            guard states.contains("showing") || inPage && states.contains("visible") else { continue }
             let mapped: String
             if secure {
                 mapped = "AXSecureTextField"
+            } else if atspi == "terminal" {
+                mapped = "AXTextArea"
             } else if states.contains("editable"), !states.contains("read-only"), editable.contains(atspi) {
                 mapped = states.contains("multi-line") ? "AXTextArea" : "AXTextField"
             } else if let name = names[atspi] {
@@ -174,7 +181,7 @@ enum Roles {
             let bounds = node.get("bounds")
             func number(_ key: String) -> Double { bounds?.get(key)?.doubleValue ?? 0 }
             // Laid out above the window's edge: a hidden bar of Firefox.
-            if number("y") < 0, number("y") + number("height") / 2 <= 0 { continue }
+            if !inPage, number("y") < 0, number("y") + number("height") / 2 <= 0 { continue }
             let byPointer = keyboard && pointerClicks.contains(mapped) && states.contains("focusable")
             let works = states.contains("sensitive") || states.contains("enabled")
             var element = Element(
@@ -183,7 +190,7 @@ enum Roles {
                 enabled: works && (isField || mapped == "AXSlider" || click != nil || byPointer),
                 ref: Node(
                     ref: ref, clickAction: click, states: states,
-                    inPage: above.contains { role($0) == "document web" }, isSecure: secure, description: description
+                    inPage: inPage, isSecure: secure, description: description
                 )
             )
             if states.contains("checkable") || mapped == "AXCheckBox" || mapped == "AXSwitch" {
@@ -193,7 +200,8 @@ enum Roles {
             }
             if let live = element.node {
                 let held = node.get("text")?.get("content")?.stringValue
-                if isField { live.value = String((held ?? "").prefix(maxValue)) }
+                if isField { live.value = atspi == "terminal" ? held ?? "" : String((held ?? "").prefix(maxValue)) }
+                live.isTerminal = atspi == "terminal"
                 if mapped == "AXPopUpButton" { live.value = node.get("selected")?.stringValue.map(cleaned) }
                 live.isNameless = nameless && mapped != "AXSlider"
                 if mapped == "AXSlider" {
@@ -235,6 +243,15 @@ enum Roles {
                 var seen: Set<String> = []
                 let words = said.isEmpty ? own.map(name).filter { !$0.isEmpty && $0 != elements[member].label } : said.filter { seen.insert($0).inserted }
                 if !words.isEmpty { elements[member].node?.row = String(words.joined(separator: ", ").prefix(100)) }
+            }
+            // Browsers drop blocks that are only layout. What stands on the
+            // same line is still to be seen.
+            for member in group where elements[member].node?.row == nil && elements[member].height > 0 {
+                let own = elements[member], lines = own.y...(own.y + own.height)
+                let line = elements.filter { $0.height > 0 && lines.contains($0.y + $0.height / 2) && $0.node?.inPage == own.node?.inPage }
+                guard line.filter({ $0.role == own.role && $0.label == own.label }).count == 1 else { continue }
+                let words = line.map(\.label).filter { $0 != own.label }
+                if !words.isEmpty { own.node?.row = String(words.joined(separator: ", ").prefix(100)) }
             }
         }
     }

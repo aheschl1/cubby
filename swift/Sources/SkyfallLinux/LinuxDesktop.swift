@@ -15,6 +15,8 @@ public struct Screen: Sendable {
     public var elements: [Element]
     /// A page in it is still loading.
     var busy = false
+    /// What tools call the window; nothing when none is in front.
+    var window: [(String, JSONValue)] { windowId == 0 ? [] : [("window_id", .int(windowId))] }
 
     /// Enough of the names to tell a terminal or mail app by any of them.
     /// Everything that tells whether a step had an effect.
@@ -24,7 +26,7 @@ public struct Screen: Sendable {
 
     /// The same without the focus, which moves before anything else does.
     var content: String {
-        title + "\u{1d}" + elements.map { "\($0.role)\u{1f}\($0.label)\u{1f}\($0.on.map(String.init) ?? "")\u{1f}\($0.enabled)\u{1f}\($0.node?.value ?? "")\u{1f}\($0.node?.fullText ?? "")\u{1f}\($0.node?.states.contains("selected") == true)" }
+        title + "\u{1d}" + elements.map { "\($0.role)\u{1f}\($0.label)\u{1f}\($0.on.map(String.init) ?? "")\u{1f}\($0.enabled)\u{1f}\($0.node?.value ?? "")\u{1f}\($0.node?.fullText ?? "")\u{1f}\($0.node?.states.contains("selected") == true)\u{1f}\($0.node?.isShowing == true)" }
             .joined(separator: "\u{1e}")
     }
 
@@ -108,6 +110,20 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         )
     }
 
+    /// The desktop with no window in front, as after login or in the overview.
+    func readEmpty() throws -> Screen {
+        try requireNoPrompt(reader.read(pid: 0, title: "").dialogs)
+        guard (try? frontWindow()) == nil else { throw SkyfallError("A window came to the front.") }
+        return Screen(windowId: 0, pid: 0, appId: "", appName: "none", title: "the desktop, with no window in front", elements: [])
+    }
+
+    func isOpen(_ app: AppRef) -> Bool {
+        let id = DesktopEntries.bareId(app.bundleId)
+        return ((try? tools.call("list_windows", []))?.get("windows")?.arrayValue ?? []).contains {
+            $0.get("app_id")?.stringValue.map(DesktopEntries.bareId) == id
+        }
+    }
+
     private func name(_ appId: String) -> String {
         let id = DesktopEntries.bareId(appId)
         return installed.first { DesktopEntries.bareId($0.bundleId) == id }?.name ?? appId
@@ -170,6 +186,29 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         }
     }
 
+    /// A command line and Enter, in the terminal that has the focus.
+    func typeCommand(_ line: String, on screen: Screen, allowKeyboard: Bool) throws {
+        guard screen.focused?.node?.isTerminal == true else { throw SkyfallError("The terminal does not have the focus. Click into it first.") }
+        try typeAtFocus(line + "\n", on: screen, allowKeyboard: allowKeyboard)
+    }
+
+    /// Keys for whatever has the focus, such as a cell of a sheet or a
+    /// drawing. Line breaks and tabs are the keys themselves.
+    func typeAtFocus(_ text: String, on screen: Screen, allowKeyboard: Bool) throws {
+        guard allowKeyboard else { throw HardStop("Typing without a field needs keyboard access. Run again with --keyboard; GNOME will ask you.") }
+        var run = ""
+        func flush() throws {
+            if !run.isEmpty { try act("type_text", [("text", .string(run))] + screen.window) }
+            run = ""
+        }
+        for character in text {
+            guard character.isNewline || character == "\t" else { run.append(character); continue }
+            try flush()
+            try act("press_key", [("key", .string(character == "\t" ? "Tab" : "Enter"))] + screen.window)
+        }
+        try flush()
+    }
+
     /// Return goes to the field itself. Every other key needs the desktop's
     /// permission to act as a keyboard, which only the person can give.
     func press(_ combo: KeyCombo, on screen: Screen, allowKeyboard: Bool) throws {
@@ -179,7 +218,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         guard allowKeyboard else {
             throw HardStop("Pressing \(linuxKeys(combo)) needs keyboard access. Run again with --keyboard; GNOME will ask you.")
         }
-        try act("press_key", [("key", .string(linuxKeys(combo))), ("window_id", .int(screen.windowId))])
+        try act("press_key", [("key", .string(linuxKeys(combo)))] + screen.window)
     }
 
     /// The pointer, on the middle of a control. For those without an action of
@@ -226,7 +265,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     }
 
     func scroll(_ direction: Direction, on screen: Screen) throws {
-        try act("scroll", [("window_id", .int(screen.windowId)), ("direction", .string(direction.rawValue)), ("pages", .int(1))])
+        try act("scroll", screen.window + [("direction", .string(direction.rawValue)), ("pages", .int(1))])
     }
 
     /// The whole screen, for a look at what has no accessibility.

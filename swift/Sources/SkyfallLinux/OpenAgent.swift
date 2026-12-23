@@ -4,9 +4,9 @@ import SkyfallCore
 // ---------------------------------------------------------------------------
 // The loop around the open planner
 //
-// What it proposes is a wish. A click has to be found again by the picker,
-// twice, at 0.9; risky steps go to the person; and the screen is read again
-// right before anything happens.
+// What it proposes is a wish. The screen is read again right before anything
+// happens. A risky click has to be found again by the picker, twice, and
+// risky steps go to the person.
 //
 // A step that fails does not end the run. The screen is read anew, the
 // planner hears what went wrong and picks its next step; the failed one is
@@ -19,6 +19,8 @@ extension Agent {
     static let maxRejected = 4
     /// How many steps in one run may fail while being carried out.
     static let maxFailed = 8
+    /// How often it takes the same step on the same screen.
+    static let maxRepeats = 2
     /// Tokens to think with after a step went wrong, a few seconds' worth.
     static let thinking = 600
 
@@ -26,14 +28,20 @@ extension Agent {
     /// there.
     public func run(_ goal: String, planner: any PlannerModel, answer: (String) -> String?) -> Outcome {
         do {
-            let apps = desktop.apps().filter { !isTerminalApp($0.name) && !isTerminalApp($0.bundleId) }
+            let apps = desktop.apps().filter { options.terminal || !isTerminalApp($0.name) && !isTerminalApp($0.bundleId) }
             // Browsers fill in their tree only once somebody asks for it.
             var screen = try settled(after: nil, mayLeave: true)
-            var history: [String] = [], notes: [String] = []
-            var stumbled = false
+            var past: [OpenAIModel.Turn] = [], notes: [String] = []
+            /// What happened since the planner was last asked.
+            var history = [PlannerPrompt.opening(goal: goal, apps: apps.map(\.name))]
+            var stumbled = false, asksToSee = false
+            let sees = options.sight != .never
             var steps = 0, rejected = 0, failed = 0
             /// Steps that did nothing on the screen as it still is.
             var futile: Set<String> = []
+            /// How often each step was taken on each screen: going back and
+            /// forth changes the screen every time and still leads nowhere.
+            var taken: [String: Int] = [:], seen: [String: Int] = [:]
             /// Steps that failed on the way and may have happened all the same.
             var unclear: Set<String> = []
             /// Apps this run opened. One of them may come up late.
@@ -47,28 +55,55 @@ extension Agent {
             }
             while true {
                 guard steps < options.maxSteps else { return .stopped("That was \(steps) steps, the most I take.") }
-                let reply = try planner.plan(
-                    system: PlannerPrompt.system,
+                seen[screen.state, default: 0] += 1
+                PlannerPrompt.trim(&past)
+                let news = history.joined(separator: "\n")
+                let sight = options.sight == .always
+                    || sees && (asksToSee || stumbled || rejected > 0 || PlannerPrompt.saysLittle(screen))
+                // Without a picture it still has the list.
+                let picture = sight ? try? desktop.screenshot() : nil
+                defer { if let picture { try? FileManager.default.removeItem(at: picture) } }
+                asksToSee = false
+                var turn = try planner.plan(
+                    system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
                     user: PlannerPrompt.user(
-                        goal: goal, history: history, notes: notes, screen: screen,
-                        windows: try desktop.windowTitles(), apps: apps.map(\.name)
-                    ), schema: Proposal.schema,
+                        goal: goal, news: news, notes: notes, screen: screen, windows: try desktop.windowTitles(),
+                        sees: sees, picture: picture != nil),
+                    image: picture, schema: Proposal.schema(sees: sees),
                     // Quick while all goes well; it thinks once something did not.
-                    thinking: rejected > 0 || stumbled ? Self.thinking : 0
+                    thinking: rejected > 0 || stumbled || seen[screen.state]! > Self.maxRepeats
+                        ? max(Self.thinking, options.thinking) : options.thinking
                 )
                 stumbled = false
-                guard let step = try? Proposal(json: reply) else {
-                    guard reject("that reply was not a step: \(reply.suffix(160))") else { return .stopped("The planner gives no usable step.") }
+                guard var step = try? Proposal(json: turn.reply) else {
+                    guard reject("that reply was not a step: \(turn.reply.suffix(160))") else { return .stopped("The planner gives no usable step.") }
                     continue
                 }
+                // Its list would be out of date by the next step.
+                turn.user = "\(news)\nFront window then: \(screen.appName) - \(screen.title)"
+                past.append(turn)
+                history = []
                 if !step.thought.isEmpty { log("   \(step.thought)") }
                 if !step.note.isEmpty, !notes.contains(step.note) { notes.append(step.note) }
 
                 switch step.kind {
-                case .done: return .answered(step.text)
+                case .done:
+                    if !step.text.isEmpty { return .answered(step.text) }
+                    guard reject("done needs the answer or a summary in \"text\"") else { return .answered(step.thought) }
+                    continue
                 case .ask:
                     guard options.live, let reply = answer(step.text), !reply.isEmpty else { return .stopped(step.text) }
                     history.append("asked \"\(step.text)\", the person said \"\(reply)\"")
+                    screen = try look()
+                    continue
+                case .see:
+                    guard picture == nil else {
+                        guard reject("the picture was there already") else { return .stopped("I can't find a next step that works.") }
+                        continue
+                    }
+                    guard options.live else { return .preview("see") }
+                    asksToSee = true
+                    history.append("asked for a picture")
                     screen = try look()
                     continue
                 case .wait:
@@ -82,8 +117,22 @@ extension Agent {
                 default: break
                 }
 
-                // Whatever happens in a terminal is a command.
-                if isTerminalApp(screen.appNames), step.kind != .open {
+                if [.type, .add].contains(step.kind), step.id.map(screen.elements.indices.contains) != true, screen.focused?.node?.isTerminal == true {
+                    step.id = screen.elements.firstIndex { $0.node?.ref == screen.focused?.node?.ref }
+                }
+                let shell = step.id.flatMap { screen.elements.indices.contains($0) ? screen.elements[$0] : nil }?.node?.isTerminal == true
+                if [.type, .add].contains(step.kind), shell {
+                    // A line at a time, and none waits half typed.
+                    (step.kind, step.submit) = (.type, true)
+                    while step.text.last?.isNewline == true { step.text.removeLast() }
+                    if isDeniedTypedText(step.text) || step.text.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) {
+                        guard reject("I don't run that: one line at a time, and nothing with sudo or that wipes things") else {
+                            return .stopped("I won't type that command.")
+                        }
+                        continue
+                    }
+                }
+                if !options.terminal, isTerminalApp(screen.appNames), step.kind != .open {
                     guard reject("terminals are off limits, go back to another app") else {
                         return .stopped("I don't work in terminals.")
                     }
@@ -95,7 +144,8 @@ extension Agent {
                     continue
                 }
                 var sure = ""
-                if case .click(let element, _, _) = action {
+                let risky = isRiskyStep(action, step, goal: goal, on: screen)
+                if risky || options.checksEveryClick, case .click(let element, _, _) = action {
                     let twins = screen.elements.filter {
                         $0.enabled && $0.role == element.role && $0.label == element.label && $0.node?.row == element.node?.row
                     }
@@ -116,10 +166,15 @@ extension Agent {
                     guard reject("\(done) again, which did not work on this same screen") else { return .stopped("I'm going round in circles.") }
                     continue
                 }
-                let risky = isRiskyStep(action, step, goal: goal, on: screen)
+                guard taken[done + screen.state, default: 0] < Self.maxRepeats else {
+                    guard reject("\(done): you did that \(Self.maxRepeats) times on this very screen and came back to it. If the goal is reached, or "
+                        + "can't be, finish with done and say so; else go another way") else { return .stopped("I'm going round in circles.") }
+                    continue
+                }
                 guard options.live else { return .preview(done + sure + (risky ? ", after asking you" : "")) }
                 var question = done
-                if step.kind == .type, case .type(let text, .some(let field)) = action, let old = field.node?.value, !old.isEmpty {
+                if step.kind == .type, case .type(let text, .some(let field)) = action, field.node?.isTerminal != true,
+                    let old = field.node?.value, !old.isEmpty {
                     question = "replace the text \"\(old.prefix(80))\" in \(screen.title) with \"\(text)\""
                 }
                 if risky, !confirm(question + (unclear.contains(done) ? " (it failed before and may have happened already)" : "")) { return .stopped("Not confirmed: \(done)") }
@@ -147,9 +202,10 @@ extension Agent {
                 }
                 log("\(steps + 1). \(done)\(sure)")
                 steps += 1
+                taken[done + screen.state, default: 0] += 1
                 if case .open(let app) = current { opened.insert(DesktopEntries.bareId(app.bundleId)) }
                 do {
-                    try performOpen(current, step.kind, on: now)
+                    try performOpen(current, step.kind, submit: step.submit, on: now)
                     if step.submit { try submitTyped(current, after: now) }
                 } catch let stop as HardStop {
                     throw stop
@@ -167,12 +223,12 @@ extension Agent {
                 }
                 rejected = 0
                 screen = try settled(after: now, mayLeave: true)
-                var outcome = done
+                var outcome = "\(steps). \(done)"
                 if screen.windowId != now.windowId {
                     outcome += " -> now in front: \(screen.appName) - \(screen.title)"
                 } else if screen.state == now.state {
                     // Copying, or moving the cursor, is not to be seen.
-                    if case .press = action { outcome += " -> sent, nothing to see, as is normal for copy, cut and moving the cursor" } else {
+                    if case .press = action { outcome += " -> sent, nothing to see, as is normal for save, copy, cut and moving the cursor" } else {
                         outcome += " -> nothing changed"
                         stumbled = true
                     }
@@ -202,7 +258,10 @@ extension Agent {
             return .click(element: target, x: 0, y: 0)
         case .type, .add:
             if isDeniedTypedText(step.text) { throw HardStop("I won't type that command.") }
-            guard !step.text.isEmpty, let field = element({ isTextField($0.role) || $0.role == "AXSlider" && Double(step.text) != nil })
+            guard !step.text.isEmpty else { return nil }
+            // No field: the keys go to whatever has the focus.
+            if step.id.map({ $0 < 0 }) != false { return .type(text: step.text, into: nil) }
+            guard let field = element({ isTextField($0.role) || $0.role == "AXSlider" && Double(step.text) != nil })
             else { return nil }
             return .type(text: step.text, into: field)
         case .press:
@@ -212,10 +271,12 @@ extension Agent {
             guard let direction = Direction(rawValue: step.text.lowercased()) else { return nil }
             return .scroll(direction: direction, amount: 1, at: nil)
         case .open:
-            let wanted = words(step.text)
+            // The windows are listed as "app - title".
+            let wanted = words(step.text.components(separatedBy: " - ")[0])
             let exact = apps.filter { words($0.name) == wanted }
-            if exact.count == 1 { return .open(app: exact[0]) }
-            return AppIndex.shared.resolve(step.text).singleApp.map { .open(app: $0) }
+            // Several of one name are as good as each other; one that is open is meant.
+            if let app = exact.first(where: desktop.isOpen) ?? exact.first { return .open(app: app) }
+            return AppIndex.shared.resolve(step.text.components(separatedBy: " - ")[0]).singleApp.map { .open(app: $0) }
         case .look:
             guard !step.target.isEmpty else { return nil }
             let image = try desktop.screenshot()
@@ -227,7 +288,7 @@ extension Agent {
                 x: (Double(point.x) / 1000 * size.0).rounded(), y: (Double(point.y) / 1000 * size.1).rounded(),
                 target: step.target
             )
-        case .ask, .done, .wait: return nil
+        case .ask, .done, .wait, .see: return nil
         }
     }
 
@@ -251,14 +312,14 @@ extension Agent {
         let index = offered.firstIndex { $0.node?.ref == element.node?.ref }
         let first = try model.decide(choices, task: task, shortlist: nil)
         defer {
-            if first.index != index || first.p < Self.confidence {
+            if first.index != index || first.p < cutoff {
                 let picked = first.index.map { choices[$0].label } ?? "nothing"
                 log(String(format: "   the check picked \"%@\" at %.2f", picked, first.p))
             }
         }
-        guard first.index == index, first.p >= Self.confidence else { return nil }
+        guard first.index == index, first.p >= cutoff else { return nil }
         let second = try model.decideShuffled(choices, task: task, shortlist: nil)
-        guard second.index == index, second.p >= Self.confidence else { return nil }
+        guard second.index == index, second.p >= cutoff else { return nil }
         return min(first.p, second.p)
     }
 
@@ -287,6 +348,13 @@ extension Agent {
                 || words(element.label).first == "close" && element.node?.inPage != true
                 // A button without a name may do anything.
                 || element.node?.isNameless == true
+        // With terminals allowed, working in one is not a question each time.
+        case .type(_, let into) where into?.node?.isTerminal == true: return false
+        // Enter on the way does what Enter does.
+        case .type(let text, .none):
+            return (step.submit || text.contains(where: \.isNewline))
+                && isRiskyStep(.press(KeyCombo(modifiers: [], key: "return")), step, goal: goal, on: screen)
+        case .press where screen.focused?.node?.isTerminal == true: return false
         case .type(_, let into):
             let field = into.map { FocusedField(role: $0.role, label: $0.label, inPage: $0.node?.inPage == true) }
             // Writing over a longer text loses it.
@@ -312,8 +380,8 @@ extension Agent {
 
     // MARK: Acting
 
-    private func performOpen(_ action: PlannedAction, _ kind: Proposal.Kind, on screen: Screen) throws {
-        if isTerminalApp(screen.appNames) {
+    private func performOpen(_ action: PlannedAction, _ kind: Proposal.Kind, submit: Bool, on screen: Screen) throws {
+        if !options.terminal, isTerminalApp(screen.appNames) {
             switch action {
             case .type, .press: throw HardStop("I don't type into terminals.")
             default: break
@@ -323,7 +391,12 @@ extension Agent {
         case .click(let element, _, _) where kind == .doubleClick: try desktop.point(at: element, on: screen, count: 2)
         case .click(let element, _, _) where kind == .rightClick: try desktop.point(at: element, on: screen, button: "right")
         case .click(let element, _, _): try desktop.click(element, on: screen)
+        case .type(let text, .some(let element)) where element.node?.isTerminal == true:
+            try desktop.typeCommand(text, on: screen, allowKeyboard: options.keyboard)
         case .type(let text, .some(let element)): try desktop.type(text, into: element, on: screen, how: kind == .add ? .add : .replace)
+        case .type(let text, .none):
+            guard screen.focused?.node?.isSecure != true else { throw HardStop("Type passwords yourself.") }
+            try desktop.typeAtFocus(text + (kind == .type && submit ? "\n" : ""), on: screen, allowKeyboard: options.keyboard)
         case .press(let combo):
             guard screen.focused?.node?.isSecure != true else { throw HardStop("Type passwords yourself.") }
             try desktop.press(combo, on: screen, allowKeyboard: options.keyboard)
@@ -336,10 +409,12 @@ extension Agent {
 
     /// Enter for the field that was just typed into, on a screen read anew.
     private func submitTyped(_ action: PlannedAction, after before: Screen) throws {
-        guard case .type(_, .some(let field)) = action else { return }
+        guard case .type(let text, .some(let field)) = action, field.node?.isTerminal != true else { return }
         let now = try desktop.read()
+        // Some pages put a new field in its place once there is text in it.
         guard now.windowId == before.windowId,
-            let same = now.elements.first(where: { $0.node?.ref == field.node?.ref }), same.enabled
+            let same = now.elements.first(where: { $0.node?.ref == field.node?.ref })
+                ?? now.focused.flatMap({ isTextField($0.role) && $0.node?.value == text ? $0 : nil }), same.enabled
         else { throw SkyfallError("\(field.label) is gone after typing.") }
         try desktop.pressEnter(in: same, on: now, allowKeyboard: options.keyboard)
     }

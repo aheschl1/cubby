@@ -62,7 +62,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         }
         self.modelId = id
         guard let profile = profile ?? ModelProfile.named(in: id) else {
-            throw SkyfallError("no profile for the model \(id); set SKYFALL_MODEL_PROFILE to qwen or gemma")
+            throw SkyfallError("no profile for the model \(id); set SKYFALL_MODEL_PROFILE to qwen, muse or gemma")
         }
         self.profile = profile
         loadMs = elapsedMsPublic(started)
@@ -156,17 +156,34 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         }.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// A reply in JSON of this shape, with a system turn the server can keep.
-    /// `thinking` is how many tokens it may think first.
-    public func complete(system: String, user: String, schema: JSONValue, maxTokens: Int, thinking: Int = 0) throws -> String {
+    /// One question and its answer, with what the model thought before it.
+    public struct Turn: Sendable, Equatable {
+        public var user: String, reply: String, reasoning: String
+        public init(user: String, reply: String, reasoning: String = "") {
+            (self.user, self.reply, self.reasoning) = (user, reply, reasoning)
+        }
+    }
+
+    /// A reply in JSON of this shape, in a conversation that already has the
+    /// turns in `past`. `thinking` is how many tokens it may think first. An
+    /// image goes with this turn only.
+    public func complete(
+        system: String, past: [Turn] = [], user: String, image: URL? = nil, schema: JSONValue, maxTokens: Int, thinking: Int = 0
+    ) throws -> Turn {
+        let earlier = past.flatMap { turn -> [JSONValue] in
+            [message("user", .string(turn.user)), .object([
+                ("role", .string("assistant")), ("reasoning_content", .string(turn.reasoning)), ("content", .string(turn.reply)),
+            ])]
+        }
         let reply = try chat(
-            [message("system", .string(system)), message("user", .string(user))], maxTokens: maxTokens, thinking: thinking,
+            [message("system", .string(system))] + earlier + [message("user", image == nil ? .string(user) : content(user, image: image))], maxTokens: maxTokens, thinking: thinking,
             extra: [("response_format", .object([
                 ("type", .string("json_schema")),
                 ("json_schema", .object([("name", .string("reply")), ("strict", .bool(true)), ("schema", schema)])),
             ]))]
         )
-        return reply.get("message")?.get("content")?.stringValue ?? ""
+        let said = reply.get("message")
+        return Turn(user: user, reply: said?.get("content")?.stringValue ?? "", reasoning: said?.get("reasoning_content")?.stringValue ?? "")
     }
 
     // MARK: Requests
@@ -176,7 +193,8 @@ public final class OpenAIModel: Model, @unchecked Sendable {
     /// else entirely, no target is likely.
     private func score(system: String, user: String, targets: [String]) throws -> (best: Int, p: Double) {
         let reply = try chat(
-            [message("system", .string(system)), message("user", .string(user))], maxTokens: 1,
+            [message("system", .string(system)), message("user", .string(user))]
+                + (profile.beginsAnswers ? [message("assistant", .string("Answer:"))] : []), maxTokens: 1,
             extra: [("logprobs", .bool(true)), ("top_logprobs", .int(Self.topLogprobs))]
         )
         guard let top = reply.get("logprobs")?.get("content")?[0]?.get("top_logprobs")?.arrayValue, !top.isEmpty
@@ -198,7 +216,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         return (best, min(1, mass[best]))
     }
 
-    private func converse(_ text: String, image: URL?, maxTokens: Int) throws -> String {
+    private func content(_ text: String, image: URL?) throws -> JSONValue {
         var content: [JSONValue] = []
         if let image {
             let data = try Data(contentsOf: image).base64EncodedString()
@@ -208,7 +226,11 @@ public final class OpenAIModel: Model, @unchecked Sendable {
             ]))
         }
         content.append(.object([("type", .string("text")), ("text", .string(text))]))
-        let reply = try chat([message("user", .array(content))], maxTokens: maxTokens)
+        return .array(content)
+    }
+
+    private func converse(_ text: String, image: URL?, maxTokens: Int) throws -> String {
+        let reply = try chat([message("user", content(text, image: image))], maxTokens: maxTokens)
         guard let answer = reply.get("message")?.get("content")?.stringValue else {
             throw SkyfallError("the model server returned no text")
         }
@@ -227,16 +249,20 @@ public final class OpenAIModel: Model, @unchecked Sendable {
             ("model", .string(modelId)),
             ("messages", .array(messages)),
             ("max_tokens", .int(maxTokens + thinking)),
-            ("temperature", .int(0)),
         ] + (thinking > 0 ? [
+            // Sampled as the server is set up to: thoughts at temperature 0
+            // tend to repeat themselves.
+            ("reasoning_effort", .string("low")),
             ("chat_template_kwargs", .object([("enable_thinking", .bool(true))])),
             ("thinking_budget_tokens", .int(thinking)),
         ] : [
+            ("temperature", .int(0)),
+        ] + (profile.beginsAnswers ? [("reasoning_effort", .string("low")), ("thinking_budget_tokens", .int(0))] : [
             // Both: a server started with a reasoning effort rejects the
             // template switch on its own.
             ("reasoning_effort", .string("off")),
             ("chat_template_kwargs", .object([("enable_thinking", .bool(false))])),
-        ]) + extra)
+        ])) + extra)
         var request = Self.request(try localURL(endpoint: endpoint, suffix: "chat/completions"), apiKey: apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -25,6 +25,9 @@ public struct ModelProfile: Sendable {
     /// The live loop asks for every pick a second time, on shuffled elements,
     /// and takes it only when both agree.
     public var checksPicksTwice: Bool
+    /// Its template knows no "off" for thinking: the server ends its thoughts
+    /// at once instead, and a pick is an answer already begun.
+    public var beginsAnswers = false
 
     /// The fine-tuned Gemma this app ships with. Its prompts are the ones it
     /// was trained on: `ModelProfileTests` pins them byte for byte.
@@ -48,9 +51,20 @@ public struct ModelProfile: Sendable {
         routesUseLetters: true, minimumConfidence: 0.9, checksPicksTwice: true
     )
 
+    /// Stock Muse Glimmer, asked in the same words as Qwen.
+    public static let muse: ModelProfile = {
+        var profile = qwen
+        profile.name = "muse"
+        profile.beginsAnswers = true
+        // Right as often as Qwen on labelled picks, and less sure of itself:
+        // at 0.7 none of 72 was wrong, and at 0.9 it would act on 3.
+        profile.minimumConfidence = 0.7
+        return profile
+    }()
+
     /// The profile whose name is part of `text`, such as a model id.
     public static func named(in text: String) -> ModelProfile? {
-        [gemma, qwen].first { text.lowercased().contains($0.name) }
+        [gemma, qwen, muse].first { text.lowercased().contains($0.name) }
     }
 }
 
@@ -73,7 +87,7 @@ public enum ModelBackend: Sendable {
         var profile: ModelProfile?
         if let name = environment["SKYFALL_MODEL_PROFILE"], !name.isEmpty {
             profile = ModelProfile.named(in: name)
-            if profile == nil { throw SkyfallError("unknown SKYFALL_MODEL_PROFILE \(name); use qwen or gemma") }
+            if profile == nil { throw SkyfallError("unknown SKYFALL_MODEL_PROFILE \(name); use qwen, muse or gemma") }
         }
         return .openAI(endpoint: endpoint, profile: profile, apiKey: environment["SKYFALL_MODEL_API_KEY"])
     }

@@ -101,7 +101,7 @@ private func said(_ text: String) -> String {
 }
 
 private func withServer(
-    _ chat: @escaping @Sendable (_ body: String) -> (Int, [String], String),
+    named models: String = models, _ chat: @escaping @Sendable (_ body: String) -> (Int, [String], String),
     _ body: (FakeServer, OpenAIModel) throws -> Void
 ) throws {
     let server = try FakeServer { path, text in path.hasSuffix("/models") ? (200, [], models) : chat(text) }
@@ -122,6 +122,17 @@ private func message(_ body: () throws -> Void) -> String {
 }
 
 @Suite(.serialized) struct OpenAIModelTests {
+    @Test("A model that always thinks gets its answer begun for it, and no room for thoughts")
+    func beginsAnswers() throws {
+        try withServer(named: #"{"data":[{"id":"/models/Muse-Glimmer-test.gguf"}]}"#, { _ in (200, [], scored([(" B", 0.95)])) }) { server, model in
+            #expect(model.profile.name == "muse")
+            #expect(try model.decide(elements, task: "send it on", shortlist: nil).index == 1)
+            let body = try JSON.parse(try #require(server.requests.last).body)
+            #expect(body.get("messages")?[2]?.get("content")?.stringValue == "Answer:")
+            #expect(body.get("thinking_budget_tokens")?.intValue == 0 && body.get("chat_template_kwargs") == nil)
+        }
+    }
+
     @Test func picksFromTheFirstTokensProbabilities() throws {
         try withServer({ _ in (200, [], scored([("B", 0.6), (" B", 0.35), ("none", 0.01), ("Reply", 0.02)])) }) { server, model in
             #expect(model.profile.name == "qwen")
@@ -138,6 +149,23 @@ private func message(_ body: () throws -> Void) -> String {
             #expect(body.get("messages")?[0]?.get("content")?.stringValue?.contains("B AXButton \"Forward\"") == true)
             #expect(body.get("messages")?[1]?.get("content")?.stringValue == ModelProfile.qwen.pickTurn("send it on"))
         }
+    }
+
+    @Test("A model without an off switch for thinking gets a begun answer; a conversation keeps its reasoning")
+    func thinking() throws {
+        let server = try FakeServer { path, _ in path.hasSuffix("/models") ? (200, [], models) : (200, [], scored([("A", 0.99), ("B", 0.01)])) }
+        defer { server.stop() }
+        let model = try OpenAIModel(endpoint: server.endpoint, profile: ModelProfile.named(in: "Muse-Glimmer"), timeout: 5)
+        _ = try model.decide(elements, task: "reply", shortlist: nil)
+        let pick = try JSON.parse(try #require(server.requests.last).body)
+        #expect(pick.get("messages")?.arrayValue?.last?.get("role")?.stringValue == "assistant")
+        #expect(pick.get("reasoning_effort")?.stringValue == "low" && pick.get("chat_template_kwargs") == nil)
+        let past = [OpenAIModel.Turn(user: "one", reply: "{}", reasoning: "because")]
+        _ = try model.complete(system: "s", past: past, user: "two", schema: .object([]), maxTokens: 10, thinking: 300)
+        let turn = try JSON.parse(try #require(server.requests.last).body)
+        #expect(turn.get("messages")?.arrayValue?.compactMap { $0.get("role")?.stringValue } == ["system", "user", "assistant", "user"])
+        #expect(turn.get("messages")?[2]?.get("reasoning_content")?.stringValue == "because")
+        #expect(turn.get("max_tokens")?.intValue == 310 && turn.get("temperature") == nil)
     }
 
     @Test("Probability outside the allowed answers is doubt, not confidence")
