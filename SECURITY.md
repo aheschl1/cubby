@@ -11,6 +11,8 @@ and no network use except model downloads and update checks.
   onboarding download of the model files and the update check below.
 - **Loopback only.** Anything that could talk to an inference endpoint is
   pinned to loopback or in-process; a non-loopback endpoint is rejected.
+  That includes the optional model server (`SKYFALL_MODEL_ENDPOINT`): off by
+  default, loopback hosts only, redirects refused and proxies ignored.
 - **Nothing leaves the machine.** Screen frames, prompts, transcripts and
   action logs stay on the Mac. The app never appears in its own screen
   captures (both panels are `.sharingType .none`).

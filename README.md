@@ -173,6 +173,20 @@ warm engine the model loads in ~2–3 s from the persistent cache under
 `models/litert-cache/`; without it every process recompiles into a ~1 GB
 `$TMPDIR` folder.
 
+### Using a model server on this machine
+
+For development, Skyfall can ask an OpenAI-compatible server on the same
+machine instead, such as `llama-server` with a Qwen model:
+
+```sh
+SKYFALL_MODEL_ENDPOINT=http://127.0.0.1:8080/v1 swift run skyfall act "open the invoice" --tree-file ...
+```
+
+The server has to return `top_logprobs`, which picks are scored from. The
+prompts follow the model's name (`qwen`, `gemma`); `SKYFALL_MODEL_PROFILE`
+overrides it, and `SKYFALL_MODEL_API_KEY` is sent as a bearer token. Only
+loopback addresses are accepted.
+
 ## Building and running
 
 Requirements: an Apple silicon Mac on macOS 27 or later (the Neural Engine

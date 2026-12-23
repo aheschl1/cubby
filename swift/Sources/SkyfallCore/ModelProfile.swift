@@ -47,6 +47,11 @@ public struct ModelProfile: Sendable {
         },
         routesUseLetters: true, minimumConfidence: 0.9, checksPicksTwice: true
     )
+
+    /// The profile whose name is part of `text`, such as a model id.
+    public static func named(in text: String) -> ModelProfile? {
+        [gemma, qwen].first { text.lowercased().contains($0.name) }
+    }
 }
 
 /// How a model is reached.
@@ -54,11 +59,31 @@ public enum ModelBackend: Sendable {
     /// LiteRT-LM in this process. `litertLib`/`dispatchDir` override the dylib
     /// and dispatch library locations.
     case litert(model: URL, litertLib: URL?, dispatchDir: URL?)
+    /// An OpenAI-compatible server on this machine, such as llama-server.
+    case openAI(endpoint: String, profile: ModelProfile?, apiKey: String?)
+
+    /// The backend the environment asks for; nil when it asks for none.
+    /// `SKYFALL_MODEL_ENDPOINT` is the base URL (`http://127.0.0.1:8080/v1`),
+    /// `SKYFALL_MODEL_PROFILE` overrides the profile read from the model's
+    /// name, `SKYFALL_MODEL_API_KEY` is sent as a bearer token.
+    public static func fromEnvironment(
+        _ environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> ModelBackend? {
+        guard let endpoint = environment["SKYFALL_MODEL_ENDPOINT"], !endpoint.isEmpty else { return nil }
+        var profile: ModelProfile?
+        if let name = environment["SKYFALL_MODEL_PROFILE"], !name.isEmpty {
+            profile = ModelProfile.named(in: name)
+            if profile == nil { throw SkyfallError("unknown SKYFALL_MODEL_PROFILE \(name); use qwen or gemma") }
+        }
+        return .openAI(endpoint: endpoint, profile: profile, apiKey: environment["SKYFALL_MODEL_API_KEY"])
+    }
 
     public func makeModel() throws -> any Model {
         switch self {
         case .litert(let model, let litertLib, let dispatchDir):
             return try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
+        case .openAI(let endpoint, let profile, let apiKey):
+            return try OpenAIModel(endpoint: endpoint, profile: profile, apiKey: apiKey)
         }
     }
 }

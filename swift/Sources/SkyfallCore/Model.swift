@@ -433,10 +433,12 @@ public func modelRoot() -> URL {
 public let LITERT_MODEL_FILENAME = "gemma-4-E2B-skyfall_coreai_4k.litertlm"
 public let DEFAULT_LITERT_MODEL = "models/\(LITERT_MODEL_FILENAME)"
 
-/// Spawn the model's backend. `litertLib`/`dispatchDir` override the dylib and
-/// dispatch library locations.
+/// Spawn the model: the backend the environment names, else LiteRT-LM in this
+/// process. `litertLib`/`dispatchDir` override its library locations.
 public func spawnModel(model: URL, litertLib: URL?, dispatchDir: URL?) throws -> any Model {
-    try ModelBackend.litert(model: model, litertLib: litertLib, dispatchDir: dispatchDir).makeModel()
+    let backend = try ModelBackend.fromEnvironment()
+        ?? .litert(model: model, litertLib: litertLib, dispatchDir: dispatchDir)
+    return try backend.makeModel()
 }
 
 // ---------------------------------------------------------------------------
