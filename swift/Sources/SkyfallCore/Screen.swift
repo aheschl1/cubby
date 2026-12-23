@@ -1,9 +1,13 @@
+import Foundation
+import SkyfallLiteRT
+
+#if canImport(AppKit)
 import AppKit
 import CoreGraphics
-import Foundation
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
+#endif
 
 // ---------------------------------------------------------------------------
 // Screen capture, display geometry, and 0-1000 grid -> points conversion.
@@ -19,6 +23,7 @@ public func gridToPoints(y: Int64, x: Int64, width: Double, height: Double) -> (
     (Double(x) / 1000.0 * width, Double(y) / 1000.0 * height)
 }
 
+#if canImport(AppKit)
 /// Main display size in points (CoreGraphics `CGDisplayBounds(CGMainDisplayID())`).
 public func mainDisplayPoints() throws -> (Double, Double) {
     let bounds = CGDisplayBounds(CGMainDisplayID())
@@ -27,6 +32,7 @@ public func mainDisplayPoints() throws -> (Double, Double) {
     }
     return (bounds.size.width, bounds.size.height)
 }
+#endif
 
 /// Size of `display` in points.
 public func displayPoints(_ display: DisplayGeometry) throws -> (Double, Double) {
@@ -36,6 +42,7 @@ public func displayPoints(_ display: DisplayGeometry) throws -> (Double, Double)
     return (display.width, display.height)
 }
 
+#if canImport(AppKit)
 /// Pixel size of an image file.
 public func imagePixelSize(_ path: URL) throws -> (Double, Double) {
     guard let source = CGImageSourceCreateWithURL(path as CFURL, nil),
@@ -133,3 +140,16 @@ public func captureJPEG(
     guard CGImageDestinationFinalize(file) else { throw SkyfallError("could not write the screen capture") }
     return (path, directory)
 }
+#else
+/// Pixel size of a PNG file, read from its header.
+public func imagePixelSize(_ path: URL) throws -> (Double, Double) {
+    let header = [UInt8](try Data(contentsOf: path).prefix(24))
+    guard header.count == 24, Array(header[0..<8]) == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] else {
+        throw SkyfallError("no pixel size in \(path.path); only PNG files are read here")
+    }
+    func number(_ start: Int) -> Double {
+        Double(header[start..<start + 4].reduce(0) { $0 << 8 | Int($1) })
+    }
+    return (number(16), number(20))
+}
+#endif

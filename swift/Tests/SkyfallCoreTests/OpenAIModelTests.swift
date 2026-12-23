@@ -109,10 +109,12 @@ private func withServer(
     try body(server, try OpenAIModel(endpoint: server.endpoint, apiKey: "secret", timeout: 5))
 }
 
-private let elements = [
-    ModelElement(role: "AXButton", label: "Reply"), ModelElement(role: "AXButton", label: "Forward"),
-    ModelElement(role: "AXTextField", label: "Search"),
-]
+private var elements: [ModelElement] {
+    [
+        ModelElement(role: "AXButton", label: "Reply"), ModelElement(role: "AXButton", label: "Forward"),
+        ModelElement(role: "AXTextField", label: "Search"),
+    ]
+}
 
 private func message(_ body: () throws -> Void) -> String {
     do { try body() } catch { return "\(error)" }
@@ -152,8 +154,8 @@ private func message(_ body: () throws -> Void) -> String {
             let line = body.components(separatedBy: "\\n").first { $0.contains("Forward") } ?? "?"
             return (200, [], scored([(String(line.prefix(1)), 0.97)]))
         }) { _, model in
-            #expect(try model.decide(elements, task: "x", shortlist: nil).index == 1)
-            #expect(try model.decideShuffled(elements, task: "x", shortlist: nil).index == 1)
+            try #expect(model.decide(elements, task: "x", shortlist: nil).index == 1)
+            try #expect(model.decideShuffled(elements, task: "x", shortlist: nil).index == 1)
         }
     }
 
@@ -189,7 +191,7 @@ private func message(_ body: () throws -> Void) -> String {
 
     @Test func freePromptsLoseGemmasMarkers() throws {
         try withServer({ _ in (200, [], said(" scroll down\n")) }) { server, model in
-            #expect(try model.generate(routePrompt(.scroll, task: "go on", summary: ""), maxTokens: 24) == "scroll down")
+            try #expect(model.generate(routePrompt(.scroll, task: "go on", summary: ""), maxTokens: 24) == "scroll down")
             #expect(server.requests.last?.body.contains("turn") == false)
         }
     }

@@ -1,6 +1,9 @@
-import ApplicationServices
-import AppKit
 import Foundation
+
+#if canImport(AppKit)
+import AppKit
+import ApplicationServices
+#endif
 
 // ---------------------------------------------------------------------------
 // Privacy: password fields and spoken secrets
@@ -52,6 +55,7 @@ public struct FocusedField: Sendable, Equatable {
     }
 }
 
+#if canImport(AppKit)
 private let focusedFieldLock = NSLock()
 
 /// Read the focused UI element of `pid`, or of the frontmost app.
@@ -99,10 +103,11 @@ private func isInPage(_ element: AXUIElement) -> Bool {
     }
     return false
 }
+#endif
 
 /// True when the current focus is a password field.
 public func focusedFieldIsSecure(pid: pid_t? = nil) -> Bool {
-    focusedField(pid: pid)?.secure == true
+    Desktops.current.focusedField(pid: pid)?.secure == true
 }
 
 /// Replace a transcript with the redaction when it was spoken into a password
@@ -112,6 +117,7 @@ public func redactIfSecureSpeech(_ text: String, spoken: Bool, pid: pid_t? = nil
     return PASSWORD_REDACTION
 }
 
+#if canImport(AppKit)
 private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
@@ -119,3 +125,4 @@ private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
     else { return nil }
     return (value as! CFString) as String
 }
+#endif

@@ -34,6 +34,17 @@ public func localURL(endpoint: String, suffix: String) throws -> URL {
     return result
 }
 
+func mimeGuess(_ path: URL) -> String {
+    switch path.pathExtension.lowercased() {
+    case "jpg", "jpeg": return "image/jpeg"
+    case "png": return "image/png"
+    default: return "application/octet-stream"
+    }
+}
+
+// `doctor` and `plan` capture with macOS tools and stream with an API that
+// Foundation has only there.
+#if canImport(AppKit)
 /// A URLSession with environment proxies disabled: the local model request
 /// must not be forwarded.
 func localSession() -> URLSession {
@@ -65,14 +76,6 @@ public func captureScreen(tempDir: URL? = nil) throws -> (path: URL, dir: URL) {
         throw SkyfallError("macOS screen capture failed; check Screen Recording permission for this terminal")
     }
     return (path, directory)
-}
-
-func mimeGuess(_ path: URL) -> String {
-    switch path.pathExtension.lowercased() {
-    case "jpg", "jpeg": return "image/jpeg"
-    case "png": return "image/png"
-    default: return "application/octet-stream"
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -210,3 +213,4 @@ public func plan(task: String, providedImage: URL?, endpoint: String, model: Str
         ))
     }
 }
+#endif

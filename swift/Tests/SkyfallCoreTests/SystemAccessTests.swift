@@ -1,9 +1,9 @@
-import CoreGraphics
 import Foundation
 import Testing
 
 @testable import SkyfallCore
 
+#if canImport(AppKit)
 @Suite("Pages that must be asked for")
 struct WebAccessibilityTests {
     @Test func browsersInEveryChannel() {
@@ -37,6 +37,7 @@ struct WebAccessibilityTests {
         #expect(tree == 3)
     }
 }
+#endif
 
 @Suite("Dialogs, Return and system prompts")
 struct ProtectedStepTests {
@@ -92,6 +93,7 @@ struct ProtectedStepTests {
         #expect(!asks(combos[0], task: "press enter", app: "Google Chrome", focused: message))
     }
 
+#if canImport(AppKit)
     @Test func promptsOfMacOS() {
         func prompt(_ id: String?, _ name: String?, _ width: Double = 260, _ alpha: Double = 1) -> Bool {
             SystemPrompts.isPrompt(bundleId: id, name: name, width: width, height: 300, alpha: alpha)
@@ -103,4 +105,5 @@ struct ProtectedStepTests {
         #expect(!prompt("com.apple.loginwindow", "loginwindow", 1))
         #expect(!prompt("com.apple.loginwindow", "loginwindow", 260, 0))
     }
+#endif
 }

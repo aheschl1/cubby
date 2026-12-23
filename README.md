@@ -452,6 +452,10 @@ grammar, live-control with an injected poster and event tap). Two tests
 model and skip unless `SKYFALL_REAL_MODEL=1`. Tests that post real CGEvents
 run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 
+On Linux, `scripts/test_linux.sh` builds and tests `SkyfallCore`, the part
+without the app, voice and live session. `Package.swift` lists only that part
+there, so building rewrites `Package.resolved`; do not commit that change.
+
 ## Scripts
 
 | Script | Purpose |

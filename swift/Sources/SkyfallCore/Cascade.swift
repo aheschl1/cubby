@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import SkyfallLiteRT
 
@@ -243,7 +242,7 @@ public func frontAppInfo(args: ActArgs, live: (name: String, pid: Int32)?) -> Fr
     if let live {
         return FrontAppInfo(
             name: live.name,
-            bundleId: NSRunningApplication(processIdentifier: live.pid)?.bundleIdentifier
+            bundleId: Desktops.current.app(pid: live.pid)?.bundleId
         )
     }
     return nil
@@ -732,14 +731,12 @@ func visionSource(args: ActArgs, timings: inout Timings) throws -> VisionSource 
         timings.captureMs = elapsedMsPublic(captureStarted)
         return VisionSource(path: image, display: display, origin: (0, 0), captureDir: nil)
     }
-    let screen = targetDisplay(
-        pid: NSWorkspace.shared.frontmostApplication?.processIdentifier
-    )
-    let (path, dir) = try captureJPEG(maxWidth: VISION_MAX_WIDTH, display: screen)
+    let capture = try Desktops.current.capture(maxWidth: VISION_MAX_WIDTH)
+    let screen = capture.display
     timings.captureMs = elapsedMsPublic(captureStarted)
     return VisionSource(
-        path: path, display: try displayPoints(screen),
-        origin: (screen.x, screen.y), captureDir: dir
+        path: capture.image, display: try displayPoints(screen),
+        origin: (screen.x, screen.y), captureDir: capture.directory
     )
 }
 
@@ -1265,7 +1262,7 @@ public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Dec
         elements = try parseTreeFile(treeFile)
         timings.axWalkMs = elapsedMsPublic(treeStarted)
     } else {
-        let tree = try liveTree()
+        let tree = try Desktops.current.tree(frontPid: nil)
         elements = tree.elements
         liveFront = tree.app
         timings.axWalkMs = tree.walkMs
@@ -2079,7 +2076,7 @@ func finish(
         } else {
             decision.needsConfirmation = needsConfirmationAction(
                 task: decision.task, action: action, frontAppName: frontAppName,
-                focused: focusedField(), dialog: openDialogText()
+                focused: Desktops.current.focusedField(pid: nil), dialog: Desktops.current.openDialogText()
             )
         }
     } else {

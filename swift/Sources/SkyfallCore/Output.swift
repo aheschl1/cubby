@@ -34,7 +34,7 @@ public func axDump(treeFile: URL?, pid: Int32? = nil) throws {
         elements = try parseTreeFile(treeFile)
         walkMs = elapsedMsPublic(started)
     } else {
-        let tree = try liveTree(frontPid: pid)
+        let tree = try Desktops.current.tree(frontPid: pid)
         app = tree.app
         elements = tree.elements
         walkMs = tree.walkMs

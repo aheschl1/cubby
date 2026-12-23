@@ -5,9 +5,14 @@
 //! ground-message shape live here, shared by every cascade stage that
 //! reaches the model.
 
-import CryptoKit
 import Foundation
 import SkyfallLiteRT
+
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 
 /// Milliseconds since `started` on the monotonic clock.
 private func elapsedMs(_ started: DispatchTime) -> Double {

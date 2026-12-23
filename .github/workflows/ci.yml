@@ -42,3 +42,20 @@ jobs:
         env:
           NAME_DENYLIST: ${{ secrets.NAME_DENYLIST }}
         run: scripts/lint_names.sh
+
+  linux-core:
+    runs-on: ubuntu-latest
+    container: swift:6.4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (release, warning-free is the bar)
+        working-directory: swift
+        shell: bash
+        run: |
+          set -o pipefail
+          swift build -c release 2>&1 | tee /tmp/build.log
+          ! grep -E '(warning|error):' /tmp/build.log
+
+      - name: Test
+        run: scripts/test_linux.sh

@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import AppKit
 import ApplicationServices
 import Foundation
@@ -120,3 +121,4 @@ public final class WebAccessibility: @unchecked Sendable {
         return tree
     }
 }
+#endif

@@ -100,6 +100,7 @@ private func isStuck(_ step: NextStep) -> Bool { if case .stuck = step { return 
         guard case .answer("Mute is already off.")? = try decide(false) else { Issue.record("no answer"); return }
     }
 
+    #if canImport(AppKit)
     @Test("A control without a label is named by the text on its line")
     func lineLabels() {
         let texts = [
@@ -111,6 +112,7 @@ private func isStuck(_ step: NextStep) -> Bool { if case .stuck = step { return 
         #expect(lineLabel(of: (1905, 840, 16), texts: texts) == nil)
         #expect(lineLabel(of: (1400, 757, 16), texts: texts) == nil)
     }
+    #endif
 }
 
 @Suite struct ExploringTests {

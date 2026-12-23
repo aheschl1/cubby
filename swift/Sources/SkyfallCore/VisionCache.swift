@@ -1,5 +1,10 @@
-import CryptoKit
 import Foundation
+
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 // ---------------------------------------------------------------------------
 // Round 10 phase 3: the vision cache. A screenshot whose hash matches the
 // cached one needs no new grounding work while the screen region is

@@ -81,7 +81,7 @@ public func screenCandidates(
         return (withIds(elements, ids), [])
     }
     let taskWords = Set(words(task)).subtracting(rankingStopWords)
-    let displays = activeDisplays()
+    let displays = Desktops.current.displays()
     let ranked = elements.enumerated().map { index, element in
         let center = element.center
         let onScreen = displays.isEmpty

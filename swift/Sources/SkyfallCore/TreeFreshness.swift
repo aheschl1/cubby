@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import ApplicationServices
 import Foundation
 // ---------------------------------------------------------------------------
@@ -21,7 +22,7 @@ public final class TreeFreshness: @unchecked Sendable {
     private var cachedTree: LiveTree?
     /// The app the cached walk belongs to: another app's request never gets it.
     private var cachedPid: pid_t = 0
-    private var webArea: AXRef?
+    private var webArea: (any ElementHandle)?
     private let walker: @Sendable (pid_t, Int32?) throws -> LiveTree
     private var cachedAtMs: Double = 0
     private var stale = true
@@ -224,3 +225,4 @@ private func notificationCallback(
     let freshness = Unmanaged<TreeFreshness>.fromOpaque(context).takeUnretainedValue()
     freshness.noteChange()
 }
+#endif

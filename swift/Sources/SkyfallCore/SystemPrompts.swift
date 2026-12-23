@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import AppKit
 import Carbon.HIToolbox
 import Foundation
@@ -55,3 +56,4 @@ public enum SystemPrompts {
         return owner == pid
     }
 }
+#endif

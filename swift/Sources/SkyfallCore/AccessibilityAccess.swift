@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import ApplicationServices
 import Foundation
 
@@ -42,3 +43,4 @@ public enum AccessibilityAccess {
         return symbol.load(as: Optional<Unmanaged<CFString>>.self)?.takeUnretainedValue()
     }
 }
+#endif

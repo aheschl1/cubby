@@ -1,8 +1,12 @@
-import ApplicationServices
 import Foundation
 import Testing
 
 @testable import SkyfallCore
+
+/// Marks an element as walked from a live screen.
+private final class LiveHandle: ElementHandle {
+    func isSame(as other: any ElementHandle) -> Bool { other === self }
+}
 
 struct PrivacyTests {
     @Test func secureRolesAreDetected() {
@@ -130,7 +134,7 @@ struct SafetyGateTests {
         func live(_ role: String, _ label: String, x: Double, y: Double) -> Element {
             Element(
                 id: "1", role: role, label: label, x: x, y: y, width: 80, height: 24, enabled: true,
-                ref: AXRef(AXUIElementCreateSystemWide())
+                ref: LiveHandle()
             )
         }
         #expect(!isHighRisk(live("AXButton", "Search", x: 300, y: 1100)))

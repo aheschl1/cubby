@@ -1,21 +1,9 @@
-import ApplicationServices
 import Foundation
 import SkyfallLiteRT
 
 // ---------------------------------------------------------------------------
 // Elements
 // ---------------------------------------------------------------------------
-
-/// The live accessibility element behind a walked `Element`, so an action can
-/// address the control itself instead of searching the app for it again.
-/// AXUIElement is an immutable, thread-safe CF reference.
-public final class AXRef: @unchecked Sendable {
-    public let element: AXUIElement
-
-    public init(_ element: AXUIElement) { self.element = element }
-
-    public func isSame(as other: AXRef) -> Bool { CFEqual(element, other.element) }
-}
 
 /// The visible part of something that scrolls, and where there is more.
 public struct ScrollArea: Sendable, Equatable {
@@ -45,7 +33,7 @@ public struct Element: Sendable {
     public var height: Double
     public var enabled: Bool
     /// The live element; nil for fixture trees.
-    public var ref: AXRef?
+    public var ref: (any ElementHandle)?
     /// What tells this control from others of the same name: the label of the
     /// row it belongs to. Set only when it was needed to choose it.
     public var context: String?
@@ -56,7 +44,7 @@ public struct Element: Sendable {
     /// What the dialog this element is in says, when it is in one.
     public var dialog: String?
 
-    public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
+    public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: (any ElementHandle)? = nil) {
         self.ref = ref
         self.id = id
         self.role = role

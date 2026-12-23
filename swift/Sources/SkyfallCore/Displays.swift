@@ -1,6 +1,9 @@
+import Foundation
+
+#if canImport(AppKit)
 import AppKit
 import CoreGraphics
-import Foundation
+#endif
 
 // ---------------------------------------------------------------------------
 // Displays: capture and click on the screen that owns the target window
@@ -11,7 +14,7 @@ import Foundation
 // ---------------------------------------------------------------------------
 
 public struct DisplayGeometry: Sendable, Equatable {
-    public var id: CGDirectDisplayID
+    public var id: UInt32
     public var x: Double
     public var y: Double
     public var width: Double
@@ -20,7 +23,7 @@ public struct DisplayGeometry: Sendable, Equatable {
     public var captureIndex: Int
 
     public init(
-        id: CGDirectDisplayID, x: Double, y: Double, width: Double, height: Double,
+        id: UInt32, x: Double, y: Double, width: Double, height: Double,
         captureIndex: Int
     ) {
         self.id = id
@@ -36,6 +39,7 @@ public struct DisplayGeometry: Sendable, Equatable {
     }
 }
 
+#if canImport(AppKit)
 /// Active displays, main first, then the rest in the order CoreGraphics lists
 /// them. `screencapture -D` numbers from 1 with the main display as 1.
 public func activeDisplays() -> [DisplayGeometry] {
@@ -111,3 +115,4 @@ public func frontWindowFrame(pid: pid_t) -> CGRect? {
     }
     return nil
 }
+#endif

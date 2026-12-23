@@ -101,8 +101,8 @@ import Testing
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SKYFALL_REAL_MODEL"] == "1"))
     func plansTheNextStep() throws {
         let root = SkyfallCore.repoRoot()
-        let model = try FfiModel(
-            model: root.appendingPathComponent(DEFAULT_LITERT_MODEL), libOverride: nil, dispatchOverride: nil
+        let model = try spawnModel(
+            model: root.appendingPathComponent(DEFAULT_LITERT_MODEL), litertLib: nil, dispatchDir: nil
         )
         _ = try model.ensureReady()
         func score(_ name: String, _ cases: [Case]) throws -> Double {

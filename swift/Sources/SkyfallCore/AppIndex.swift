@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 // ---------------------------------------------------------------------------
@@ -52,7 +51,7 @@ public struct AppIndex: Sendable {
     ]
 
     /// Build the index. `scanDirs`/`running` exist for tests; `nil` uses the
-    /// defaults (scan directories + NSWorkspace running applications).
+    /// defaults (scan directories + the running applications).
     public init(scanDirs: [URL]? = nil, running: [AppRef]? = nil) {
         var byBundle: [String: AppRef] = [:]
         let dirs = scanDirs ?? AppIndex.defaultScanDirs
@@ -74,7 +73,7 @@ public struct AppIndex: Sendable {
             }
             AppIndex.saveCached(apps: Array(byBundle.values), dirs: dirs)
         }
-        let runningApps = running ?? AppIndex.runningApplications()
+        let runningApps = running ?? Desktops.current.apps()
         for app in runningApps where byBundle[app.bundleId] == nil {
             byBundle[app.bundleId] = app
         }
@@ -163,20 +162,6 @@ public struct AppIndex: Sendable {
     /// "ThemeWidgetControlViewService" of an app that is open.
     static func isHelper(_ bundleURL: URL?) -> Bool {
         ["appex", "xpc"].contains(bundleURL?.pathExtension ?? "")
-    }
-
-    private static func runningApplications() -> [AppRef] {
-        var result: [AppRef] = []
-        var seen: Set<String> = []
-        for application in NSWorkspace.shared.runningApplications {
-            guard let bundleId = application.bundleIdentifier, !seen.contains(bundleId) else { continue }
-            seen.insert(bundleId)
-            if isHelper(application.bundleURL) { continue }
-            let name = application.localizedName ?? URL(fileURLWithPath: application.bundleURL?.path ?? "")
-                .deletingPathExtension().lastPathComponent
-            result.append(AppRef(bundleId: bundleId, name: name, url: application.bundleURL?.path))
-        }
-        return result
     }
 
     /// Resolve a spoken app name or bundle id: exact match on name or bundle

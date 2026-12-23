@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import Testing
 @testable import SkyfallCore
 
@@ -9,3 +10,4 @@ import Testing
         #expect(AccessibilityAccess.systemConstant("kAXNoSuchConstant") == nil)
     }
 }
+#endif

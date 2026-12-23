@@ -17,7 +17,7 @@ public enum AXActions {
     /// does not depend on the size of the app.
     public static func press(_ element: Element, pid: pid_t) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        guard let ref = element.ref else {
+        guard let ref = element.ref as? AXRef else {
             return press(
                 at: CGPoint(x: element.center.x, y: element.center.y), pid: pid, label: element.label
             )
@@ -56,7 +56,7 @@ public enum AXActions {
     /// accept the insert and never read the value back.
     public static func insert(_ text: String, into field: Element, pid: pid_t) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        let found = field.ref?.element ?? element(
+        let found = (field.ref as? AXRef)?.element ?? element(
             at: CGPoint(x: field.center.x, y: field.center.y), pid: pid, label: field.label
         )
         guard let hit = found else { return false }

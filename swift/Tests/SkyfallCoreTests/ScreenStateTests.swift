@@ -47,6 +47,7 @@ private final class LabelModel: Model, @unchecked Sendable {
     }
 }
 
+#if canImport(AppKit)
 @Suite struct TreeFreshnessTests {
     @Test("One app's cached tree is never served for another app")
     func cacheIsKeyedByApp() throws {
@@ -80,6 +81,7 @@ private final class LabelModel: Model, @unchecked Sendable {
 
     private final class Box: @unchecked Sendable { weak var freshness: TreeFreshness? }
 }
+#endif
 
 @Suite struct ScreenCandidateTests {
     private var filler: [Element] { (0..<120).map { item("Row \($0)", y: 10 + Double($0)) } }

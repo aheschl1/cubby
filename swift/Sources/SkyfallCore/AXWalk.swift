@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import ApplicationServices
 import AppKit
 import SkyfallLiteRT
@@ -9,17 +10,6 @@ import SkyfallLiteRT
 // the walk: the system-wide messaging timeout is 0.25 s. Password fields
 // never contribute their value.
 // ---------------------------------------------------------------------------
-
-public struct LiveTree {
-    /// The frontmost app as named by NSWorkspace; nil when it could not be
-    /// named and the walk fell back to the system-wide focused application.
-    public var app: (name: String, pid: Int32)?
-    public var elements: [Element]
-    public var walkMs: Double
-    /// The first web area walked: its load state says whether a page is
-    /// still arriving.
-    public var webArea: AXRef? = nil
-}
 
 /// One raw element as read from the AX API, before filtering.
 private struct RawElement {
@@ -473,7 +463,8 @@ private final class Walk {
 
 /// True while a web area reports that its page has not finished loading.
 /// Unreadable or gone (the page was replaced) counts as not loading.
-func webAreaIsLoading(_ ref: AXRef) -> Bool {
+func webAreaIsLoading(_ ref: any ElementHandle) -> Bool {
+    guard let ref = ref as? AXRef else { return false }
     let (value, code) = axCopyAttribute(ref.element, "AXLoaded")
     guard code == 0, let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
     return cfToBool(value) == false
@@ -578,3 +569,4 @@ public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws ->
     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
     return LiveTree(app: appName, elements: walk.elements, walkMs: elapsed, webArea: walk.webArea)
 }
+#endif
