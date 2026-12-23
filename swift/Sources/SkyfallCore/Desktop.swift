@@ -21,7 +21,13 @@ public struct LiveTree {
     public var walkMs: Double
     /// The first web area walked: its load state says whether a page is
     /// still arriving.
-    public var webArea: (any ElementHandle)? = nil
+    public var webArea: (any ElementHandle)?
+
+    public init(
+        app: (name: String, pid: Int32)?, elements: [Element], walkMs: Double, webArea: (any ElementHandle)? = nil
+    ) {
+        (self.app, self.elements, self.walkMs, self.webArea) = (app, elements, walkMs, webArea)
+    }
 }
 
 public struct DesktopApp: Sendable, Equatable {
@@ -61,8 +67,14 @@ public protocol Desktop: Sendable {
     func openDialogText() -> String?
     /// Apps for the index beyond those in its scan folders.
     func apps() -> [AppRef]
+    /// Spoken names of this system's apps, beside the built-in ones.
+    var appAliases: [String: String] { get }
     /// Start an app or bring it to the front.
     func open(_ app: AppRef) throws
+}
+
+extension Desktop {
+    public var appAliases: [String: String] { [:] }
 }
 
 /// The desktop in use. Set another one before the first request.

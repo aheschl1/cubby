@@ -1,17 +1,20 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
-// On Linux only the core builds: the app, the voice stack and the live session
-// are macOS. CryptoKit's API comes from swift-crypto there.
+// On Linux the core and a command-line agent build: the app, the voice stack
+// and the live session are macOS. CryptoKit's API comes from swift-crypto there.
 #if os(Linux)
 let package = Package(
     name: "skyfall",
-    products: [.library(name: "SkyfallCore", targets: ["SkyfallCore"])],
+    products: [.executable(name: "skyfall-linux", targets: ["skyfall-linux"])],
     dependencies: [.package(url: "https://github.com/apple/swift-crypto", exact: "4.5.2")],
     targets: [
         .target(name: "SkyfallLiteRT"),
         .target(name: "SkyfallCore", dependencies: ["SkyfallLiteRT", .product(name: "Crypto", package: "swift-crypto")]),
+        .target(name: "SkyfallLinux", dependencies: ["SkyfallCore"]),
+        .executableTarget(name: "skyfall-linux", dependencies: ["SkyfallLinux"]),
         .testTarget(name: "SkyfallCoreTests", dependencies: ["SkyfallCore"]),
+        .testTarget(name: "SkyfallLinuxTests", dependencies: ["SkyfallLinux"], resources: [.copy("Trees")]),
     ]
 )
 #else

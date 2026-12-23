@@ -234,8 +234,17 @@ public func needsConfirmationPress(
     focused: FocusedField? = nil, task: String = ""
 ) -> Bool {
     let key = combo.key
-    let hasCommand = combo.modifiers.contains("command")
-    let others = Set(combo.modifiers.filter { $0 != "command" })
+    #if os(Linux)
+    // Ctrl is what Command is on a Mac: Ctrl+Q, Ctrl+W, Ctrl+Return. Alt+F4
+    // closes a window, and Ctrl+C, D and Z end what runs in a terminal.
+    if key == "f4", combo.modifiers.contains("option") { return true }
+    if combo.modifiers.contains("control"), isTerminalApp(frontAppName) { return true }
+    let commands: Set<String> = ["command", "control"]
+    #else
+    let commands: Set<String> = ["command"]
+    #endif
+    let hasCommand = !commands.isDisjoint(with: combo.modifiers)
+    let others = Set(combo.modifiers).subtracting(commands)
     if hasCommand {
         if key == "q" { return true }
         if key == "w" {
@@ -295,7 +304,8 @@ public func isTerminalApp(_ name: String?) -> Bool {
     guard let lowered = name?.lowercased() else { return false }
     return lowered.contains("terminal") || lowered.contains("iterm")
         || lowered.contains("warp") || lowered.contains("kitty")
-        || lowered.contains("alacritty")
+        || lowered.contains("alacritty") || lowered.contains("ptyxis")
+        || lowered.contains("konsole") || lowered.contains("ghostty")
 }
 
 public func isChatOrMailApp(_ name: String?) -> Bool {
@@ -303,6 +313,9 @@ public func isChatOrMailApp(_ name: String?) -> Bool {
     let names = [
         "mail", "outlook", "messages", "teams", "slack", "discord", "telegram", "whatsapp", "signal",
     ]
+    #if os(Linux)
+    if ["thunderbird", "evolution", "geary", "kmail", "fractal"].contains(where: lowered.contains) { return true }
+    #endif
     return names.contains { lowered.contains($0) }
 }
 

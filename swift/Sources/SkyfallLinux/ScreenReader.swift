@@ -1,0 +1,216 @@
+import Foundation
+import SkyfallCore
+
+// ---------------------------------------------------------------------------
+// A fast look at one window
+//
+// computer-use-linux walks a whole app one node after the other, two seconds
+// for a browser with a few tabs. This helper asks for a level of the tree at
+// once and does not enter what is not showing: tens of milliseconds. That is
+// what makes it possible to read everything again before every action.
+// ---------------------------------------------------------------------------
+
+public struct Reading {
+    /// Nodes in the form computer-use-linux writes them.
+    public var tree: [JSONValue]
+    /// What GNOME Shell shows over the windows: "locked", "dialog", ...
+    public var dialogs: [String]
+
+    public init(tree: [JSONValue], dialogs: [String]) { (self.tree, self.dialogs) = (tree, dialogs) }
+}
+
+public protocol TreeReader: AnyObject, Sendable {
+    /// The window of `pid` with this title. Throws unless all of it was read.
+    func read(pid: Int32, title: String) throws -> Reading
+}
+
+public final class ScreenReader: TreeReader, @unchecked Sendable {
+    private let pipe: LinePipe
+    private let lock = NSLock()
+
+    public init() throws { pipe = try LinePipe("/usr/bin/python3", ["-I", "-u", "-c", Self.program], timeout: 8) }
+
+    public func read(pid: Int32, title: String) throws -> Reading {
+        let reply = try ask([("read", .int(Int(pid))), ("title", .string(title))])
+        guard let tree = reply.get("tree")?.arrayValue, let dialogs = reply.get("dialogs")?.arrayValue else {
+            throw SkyfallError("I can't read this window: \(reply.get("error")?.stringValue ?? "no reply")")
+        }
+        return Reading(tree: tree, dialogs: dialogs.compactMap(\.stringValue))
+    }
+
+    private func ask(_ request: [(String, JSONValue)]) throws -> JSONValue {
+        try lock.withLock {
+            try pipe.send(JSON.stringify(.object(request)))
+            return try JSON.parse(pipe.line(until: Date().addingTimeInterval(8)))
+        }
+    }
+
+    public func close() { pipe.close() }
+
+    private static let program = #"""
+        import json, sys
+        from gi.repository import Gio, GLib
+        session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        address = session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+                                    None, None, 0, 1000, None).unpack()[0]
+        flags = Gio.DBusConnectionFlags
+        a11y = Gio.DBusConnection.new_for_address_sync(
+            address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+        loop = GLib.MainContext.default()
+        SPI = "org.a11y.atspi."
+        BITS = {1: "active", 4: "checked", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded",
+                11: "focusable", 12: "focused", 16: "modal", 17: "multi-line", 20: "pressed", 22: "selectable",
+                23: "selected", 24: "sensitive", 25: "showing", 32: "indeterminate", 41: "checkable",
+                42: "has-popup", 43: "read-only"}
+        missed = []
+
+        def batch(calls):
+            """Every call at once. None for an object that is gone meanwhile."""
+            out, left = [None] * len(calls), [len(calls)]
+            def done(connection, result, i):
+                left[0] -= 1
+                try:
+                    out[i] = connection.call_finish(result).unpack()
+                except GLib.Error as error:
+                    if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT) or "NoReply" in error.message:
+                        missed.append(calls[i][2])
+            for i, (target, interface, method, args) in enumerate(calls):
+                a11y.call(target[0], target[1], interface, method, args, None, 0, 1500, None, done, i)
+            while left[0]:
+                loop.iteration(True)
+            return out
+
+        def accessible(target, method): return (target, SPI + "Accessible", method, None)
+        def prop(target, interface, name):
+            return (target, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (SPI + interface, name)))
+        def states(reply):
+            bits = reply[0][0] | reply[0][1] << 32 if reply else 0
+            return [name for bit, name in BITS.items() if bits >> bit & 1]
+
+        def walk(roots, budget=6000):
+            """The showing nodes below `roots`, breadth first, then put in reading order."""
+            level = [(root, None) for root in roots]
+            nodes = []
+            while level:
+                asked = [t for t, _ in level]
+                n = len(asked)
+                replies = batch([accessible(t, m) for m in ("GetState", "GetRoleName", "GetChildren", "GetInterfaces")
+                                 for t in asked] + [prop(t, "Accessible", "Name") for t in asked])
+                below = []
+                for i, (target, parent) in enumerate(level):
+                    state, role, kids, faces, name = (replies[i + k * n] for k in range(5))
+                    shown = states(state)
+                    if not role or (parent is not None and "showing" not in shown):
+                        continue
+                    node = {"target": target, "parent": parent, "states": shown, "role": role[0],
+                            "name": name[0] if name else "", "faces": faces[0] if faces else [], "kids": []}
+                    if parent is not None:
+                        parent["kids"].append(node)
+                    nodes.append(node)
+                    below += [(kid, node) for kid in (kids[0] if kids else []) if kid[1] != "/org/a11y/atspi/null"]
+                if len(nodes) + len(below) > budget:
+                    raise RuntimeError("this window has more controls than I can check")
+                level = below
+            return nodes
+
+        def details(nodes):
+            calls, where = [], []
+            for node in nodes:
+                target, faces = node["target"], node["faces"]
+                def add(key, call): calls.append(call); where.append((node, key))
+                add("description", prop(target, "Accessible", "Description"))
+                if SPI + "Action" in faces: add("actions", (target, SPI + "Action", "GetActions", None))
+                if SPI + "Component" in faces:
+                    add("bounds", (target, SPI + "Component", "GetExtents", GLib.Variant("(u)", (1,))))
+                if SPI + "Text" in faces and node["role"] != "password text":
+                    add("text", (target, SPI + "Text", "GetText", GLib.Variant("(ii)", (0, -1))))
+                if SPI + "Value" in faces: add("value", prop(target, "Value", "CurrentValue"))
+            for (node, key), reply in zip(where, batch(calls)):
+                node[key] = reply[0] if reply else None
+            # Firefox answers GetActions with rubbish, but names each one when asked.
+            asked = [(node, i) for node in nodes for i, action in enumerate(node.get("actions") or [])
+                     if action[0].strip(";") == ""]
+            names = batch([(node["target"], SPI + "Action", "GetName", GLib.Variant("(i)", (i,))) for node, i in asked])
+            for (node, i), name in zip(asked, names):
+                node["actions"][i] = name or ("",)
+
+        def order(node, out):
+            out.append(node)
+            for kid in node["kids"]:
+                order(kid, out)
+
+        def bus_pid(connection, name):
+            return connection.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                        "GetConnectionUnixProcessID", GLib.Variant("(s)", (name,)), None, 0, 1000,
+                                        None).unpack()[0]
+
+        def apps(pid):
+            root = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
+            children = batch([accessible(root, "GetChildren")])[0][0]
+            pids = batch([(("org.freedesktop.DBus", "/org/freedesktop/DBus"), "org.freedesktop.DBus",
+                           "GetConnectionUnixProcessID", GLib.Variant("(s)", (app[0],))) for app in children])
+            return [app for app, found in zip(children, pids) if found and found[0] == pid]
+
+        def read(pid, title):
+            windows = [w for app in apps(pid) for reply in batch([accessible(app, "GetChildren")]) if reply
+                       for w in reply[0]]
+            n = len(windows)
+            replies = batch([accessible(w, "GetState") for w in windows] + [prop(w, "Accessible", "Name") for w in windows]
+                            + [accessible(w, "GetRoleName") for w in windows])
+            shown = [(w, states(replies[i]), (replies[i + n] or [""])[0], (replies[i + 2 * n] or [""])[0])
+                     for i, w in enumerate(windows)]
+            shown = [w for w in shown if "showing" in w[1]]
+            front = [w for w in shown if "active" in w[1]]
+            if len(front) != 1:
+                front = [w for w in shown if w[2] == title]
+            if len(front) != 1 and len(shown) == 1:
+                front = shown
+            if len(front) != 1:
+                raise RuntimeError("it does not describe itself to accessibility tools")
+            # A menu that is open is a window of its own in older toolkits.
+            menus = [w for w in shown if w is not front[0] and "menu" in w[3]]
+            top = []
+            for window in [front[0]] + menus:
+                nodes = walk([window[0]])
+                details(nodes)
+                if nodes:
+                    order(nodes[0], top)
+            index = {id(node): i for i, node in enumerate(top)}
+            tree = []
+            for i, node in enumerate(top):
+                item = {"index": i, "role": node["role"], "states": node["states"],
+                        "object_ref": node["target"][0] + node["target"][1]}
+                if node["parent"] is not None: item["parent_index"] = index[id(node["parent"])]
+                for key in ("name", "description"):
+                    if node.get(key): item[key] = node[key]
+                if node.get("actions"): item["actions"] = [action[0] for action in node["actions"]]
+                if node.get("bounds"): item["bounds"] = dict(zip(("x", "y", "width", "height"), node["bounds"]))
+                if node.get("text"): item["text"] = {"content": node["text"][:2000]}
+                if node.get("value") is not None: item["value"] = node["value"]
+                tree.append(item)
+            return tree
+
+        def dialogs():
+            found = []
+            if session.call_sync("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver",
+                                 "GetActive", None, None, 0, 1000, None).unpack()[0]:
+                found.append("locked")
+            shell = apps(bus_pid(session, "org.gnome.Shell"))
+            nodes = walk(shell)
+            # The shell always shows at least its panel.
+            if len(nodes) < 5:
+                raise RuntimeError("I can't tell whether a password or permission prompt is open")
+            return found + [n["role"] for n in nodes if n["role"] in ("dialog", "alert", "password text")]
+
+        for line in sys.stdin:
+            request = json.loads(line)
+            missed.clear()
+            try:
+                reply = {"tree": read(request["read"], request["title"]), "dialogs": dialogs()}
+                if missed:
+                    reply = {"error": "a part of the screen did not answer"}
+            except Exception as error:
+                reply = {"error": str(error)}
+            print(json.dumps(reply))
+        """#
+}

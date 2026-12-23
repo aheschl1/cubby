@@ -452,9 +452,30 @@ grammar, live-control with an injected poster and event tap). Two tests
 model and skip unless `SKYFALL_REAL_MODEL=1`. Tests that post real CGEvents
 run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 
-On Linux, `scripts/test_linux.sh` builds and tests `SkyfallCore`, the part
-without the app, voice and live session. `Package.swift` lists only that part
-there, so building rewrites `Package.resolved`; do not commit that change.
+## Linux (experimental)
+
+`skyfall-linux` is a command-line agent for GNOME on Wayland. It reads and
+drives the desktop through accessibility, with
+[computer-use-linux](https://github.com/agent-sh/computer-use-linux) (tested
+with 0.7.73) as a subprocess, and asks a model on a loopback server.
+
+```sh
+cd swift && swift build -c release --product skyfall-linux
+export SKYFALL_MODEL_ENDPOINT=http://127.0.0.1:8080/v1
+skyfall-linux "open the calculator"          # preview: prints the next step
+SKYFALL_LIVE_HOST=$(hostname) skyfall-linux --live "open the calculator"
+skyfall-linux stop                           # end it now, from anywhere
+```
+
+It stops instead of guessing: on a password or permission prompt, a pick below
+0.9, a control that is gone or not unique, another window in front, or any
+error. Risky steps wait for a typed "yes". It clicks only what offers an
+accessibility action, so the rows of many GTK 4 lists are out of reach, and it
+does not scroll or look at pixels.
+
+`scripts/test_linux.sh` builds and tests the core and this agent. `Package.swift`
+lists only those on Linux, so building there rewrites `Package.resolved`; do
+not commit that change.
 
 ## Scripts
 

@@ -1,0 +1,266 @@
+import Foundation
+import SkyfallCore
+
+// ---------------------------------------------------------------------------
+// The loop: read, plan, check again, act
+//
+// Any doubt ends the run. Nothing is retried: after a failed action nobody
+// knows whether it happened.
+// ---------------------------------------------------------------------------
+
+public struct AgentOptions: Sendable {
+    /// Off: say what the next step would be and stop.
+    public var live = false
+    public var maxSteps = 15
+    /// Let keys go through the desktop's keyboard portal.
+    public var keyboard = false
+    /// How long a screen has to hold still, and how long to wait for that.
+    public var settle = 0.25
+    public var settleLimit = 4.0
+
+    public init() {}
+}
+
+public enum Outcome: Equatable, Sendable {
+    case finished
+    /// Preview: the step that would be next.
+    case preview(String)
+    case stopped(String)
+}
+
+/// Live input only on the machine it was allowed on, by exact name.
+public func requireLiveHost(allowed: String?, actual: String = ProcessInfo.processInfo.hostName) throws {
+    guard let allowed, !allowed.isEmpty else {
+        throw SkyfallError("--live needs SKYFALL_LIVE_HOST set to the name of the machine it may click and type on.")
+    }
+    guard allowed == actual else {
+        throw SkyfallError("This machine is \(actual), not \(allowed). I won't click or type here.")
+    }
+}
+
+/// "open the calculator" -> "open Calculator", which the planner takes as an
+/// app. Only when the rest is exactly an app's name: "open the help page"
+/// stays as it is.
+func withoutArticle(_ request: String, apps: [AppRef]) -> String {
+    let said = words(request)
+    guard said.count >= 3, ["open", "launch", "start"].contains(said[0]), ["the", "my"].contains(said[1]) else { return request }
+    var name = Array(said.dropFirst(2))
+    if name.count > 1, name.last == "app" { name.removeLast() }
+    let hits = apps.filter { words($0.name) == name }
+    return hits.count == 1 ? "open \(hits[0].name)" : request
+}
+
+public final class Agent {
+    /// No pick below this is acted on, first step or not.
+    static let confidence = 0.9
+
+    private let desktop: LinuxDesktop
+    private let model: any Model
+    private let options: AgentOptions
+    private let confirm: (String) -> Bool
+    private let log: (String) -> Void
+    private var done: [String] = []
+    private var lastField: Element?
+
+    /// `confirm` asks the person about a risky step.
+    public init(
+        desktop: LinuxDesktop, model: any Model, options: AgentOptions,
+        confirm: @escaping (String) -> Bool, log: @escaping (String) -> Void
+    ) {
+        (self.desktop, self.model, self.options, self.confirm, self.log) = (desktop, model, options, confirm, log)
+    }
+
+    public func run(_ request: String) -> Outcome {
+        let goal = withoutArticle(request, apps: desktop.apps())
+        do {
+            var screen = try desktop.read()
+            var steps = 0
+            while true {
+                let planned = try planNextStep(
+                    goal: goal, done: done, elements: screen.elements, appName: screen.appName,
+                    model: model, threshold: Self.confidence
+                )
+                if let p = planned.p, p < Self.confidence, !isEnd(planned.step) {
+                    return .stopped("I'm not sure enough about the next step.")
+                }
+                let action: PlannedAction
+                switch planned.step {
+                case .complete: return .finished
+                case .stuck:
+                    return .stopped("I can't tell what comes next." + (done.isEmpty ? "" : " Check whether it is finished."))
+                case .ask(let question): return .stopped(question)
+                case .scroll: return .stopped("I would have to scroll, which I can't do here.")
+                case .click(let element): action = .click(element: element, x: element.center.x, y: element.center.y)
+                case .press(let combo): action = .press(combo)
+                case .open(let app): action = .open(app: app)
+                case .type(let text, let into):
+                    if isDeniedTypedText(text) { return .stopped("I won't type that command.") }
+                    guard let field = into ?? field(for: goal, on: screen) else {
+                        return .stopped("I don't see one field to type in.")
+                    }
+                    action = .type(text: text, into: field)
+                }
+                let summary = summary(action)
+                let risky = isRisky(action, goal: goal, screen: screen)
+                let sure = planned.p.map { String(format: " (p = %.2f)", $0) } ?? ""
+                guard options.live else {
+                    return .preview(summary + sure + (risky ? ", after asking you" : ""))
+                }
+                guard steps < options.maxSteps else { return .stopped("That was \(steps) steps, the most I take.") }
+                guard summary != done.last else { return .stopped("The last step changed nothing.") }
+                if risky, !confirm(summary) { return .stopped("Not confirmed: \(summary)") }
+
+                // Seconds may have passed: look again, and act only on the
+                // very same control of the very same window.
+                let now = try desktop.read()
+                guard now.windowId == screen.windowId, now.pid == screen.pid else {
+                    return .stopped("Another window came to the front.")
+                }
+                let current = try retarget(action, on: now)
+                if !risky, isRisky(current, goal: goal, screen: now) {
+                    return .stopped("The screen changed: \(summary) is risky now.")
+                }
+                log("\(steps + 1). \(summary)\(sure)")
+                try perform(current, on: now)
+                steps += 1
+                done.append(summary)
+                screen = try settled(after: now, opened: action)
+                if case .press = action, lastField?.node?.inPage != true, screen.title == now.title,
+                    treeFingerprint(screen.elements) == treeFingerprint(now.elements) {
+                    return .stopped("I sent \(summary), but nothing changed that I can see.")
+                }
+            }
+        } catch {
+            return .stopped("\(error)")
+        }
+    }
+
+    private func isEnd(_ step: NextStep) -> Bool {
+        switch step {
+        case .complete, .stuck, .ask: true
+        default: false
+        }
+    }
+
+    // MARK: Deciding
+
+    private func isRisky(_ action: PlannedAction, goal: String, screen: Screen) -> Bool {
+        if case .click(let element, _, _) = action {
+            if isHighRisk(element), !requestNamesElement(task: goal, element: element) { return true }
+            // Closing a window is confirmed as a shortcut, so also as a click.
+            if words(element.label).first == "close" { return true }
+        }
+        return needsConfirmationAction(
+            task: goal, action: action, frontAppName: screen.appNames, focused: screen.focusedField ?? lastTyped,
+            displays: [], dialog: screen.elements.lazy.compactMap(\.dialog).first
+        )
+    }
+
+    /// Return goes to the field typed into last, whatever has the focus.
+    private var lastTyped: FocusedField? {
+        lastField.map { FocusedField(role: $0.role, label: $0.label, inPage: $0.node?.inPage == true) }
+    }
+
+    /// Where text goes when the request names no field.
+    private func field(for goal: String, on screen: Screen) -> Element? {
+        if screen.focused?.node?.isSecure == true { return nil }
+        let fields = screen.elements.filter { $0.enabled && isTextField($0.role) }
+        let searches = !Set(words(goal)).isDisjoint(with: ["search", "find", "look"])
+        if searches, let search = searchFieldTarget(fields) { return search }
+        if let focused = screen.focused, isTextField(focused.role), focused.enabled { return focused }
+        if let last = lastField, let same = fields.first(where: { $0.node?.ref == last.node?.ref }) { return same }
+        return fields.count == 1 ? fields[0] : nil
+    }
+
+    /// The same action on the control as it is now. The identical object must
+    /// still be there with the same role, name and state.
+    private func retarget(_ action: PlannedAction, on screen: Screen) throws -> PlannedAction {
+        guard let target = action.targetElement else { return action }
+        let same = screen.elements.filter {
+            $0.node?.ref == target.node?.ref && $0.role == target.role && $0.label == target.label && $0.on == target.on
+        }
+        guard same.count == 1, same[0].enabled else {
+            throw SkyfallError(same.count > 1 ? "\(target.label) is there more than once." : "\(target.label) is gone.")
+        }
+        var element = same[0]
+        element.context = target.context
+        return action.retargeted(to: element)
+    }
+
+    // MARK: Acting
+
+    private func perform(_ action: PlannedAction, on screen: Screen) throws {
+        switch action {
+        case .click(let element, _, _):
+            // Text goes to a field by name, so there is nothing to click.
+            if isTextField(element.role) { lastField = element } else { try desktop.click(element, on: screen) }
+        case .type(let text, .some(let element)):
+            guard !isTerminalApp(screen.appNames) || element.role != "AXTextArea" else {
+                throw SkyfallError("I don't type into terminals.")
+            }
+            try desktop.type(text, into: element, on: screen)
+            lastField = element
+        case .press(let combo):
+            if combo.modifiers.isEmpty, combo.key == "return", let last = lastField,
+                let field = screen.elements.first(where: { $0.node?.ref == last.node?.ref }) {
+                // Browsers accept a field's "activate" and do nothing.
+                if field.node?.inPage == true {
+                    guard let button = searchButton(on: screen), searchFieldTarget([field]) != nil else {
+                        throw SkyfallError("I typed it, but can't press Return in a web page. Submit it yourself.")
+                    }
+                    try desktop.click(button, on: screen)
+                } else {
+                    try desktop.submit(field, on: screen)
+                }
+            } else {
+                guard screen.focused?.node?.isSecure != true else { throw SkyfallError("Type passwords yourself.") }
+                try desktop.press(combo, on: screen, allowKeyboard: options.keyboard)
+            }
+        case .open(let app):
+            try desktop.open(app)
+            lastField = nil
+        default:
+            throw SkyfallError("I can't do that here.")
+        }
+    }
+
+    /// The page's one button that runs a search.
+    private func searchButton(on screen: Screen) -> Element? {
+        let buttons = screen.elements.filter {
+            $0.enabled && $0.role == "AXButton" && $0.node?.inPage == true
+                && [["search"], ["go"], ["find"]].contains(words($0.label))
+        }
+        return buttons.count == 1 ? buttons[0] : nil
+    }
+
+    /// The history form `planNextStep` reads.
+    private func summary(_ action: PlannedAction) -> String {
+        switch action {
+        case .click(let element, _, _):
+            return "click \(element.label)" + (element.context.map { " (\($0))" } ?? "") + switchNote(element)
+        case .type(let text, let into): return "type \"\(text)\"" + (into.map { " into \($0.label)" } ?? "")
+        case .press(let combo): return "press \(combo.keys)"
+        case .open(let app): return "open \(app.name)"
+        default: return "\(action)"
+        }
+    }
+
+    /// The screen once it holds still. Only opening an app may change which
+    /// app is in front.
+    private func settled(after before: Screen, opened action: PlannedAction) throws -> Screen {
+        let deadline = Date().addingTimeInterval(options.settleLimit)
+        var last: Screen?
+        while true {
+            Thread.sleep(forTimeInterval: options.settle)
+            let next = try desktop.read()
+            if case .open = action {} else if next.pid != before.pid {
+                throw SkyfallError("Another app came to the front.")
+            }
+            if let last, last.windowId == next.windowId,
+                treeFingerprint(last.elements) == treeFingerprint(next.elements) || Date() > deadline {
+                return next
+            }
+            last = next
+        }
+    }
+}

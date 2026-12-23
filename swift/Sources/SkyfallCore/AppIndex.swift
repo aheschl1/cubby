@@ -32,7 +32,11 @@ public struct AppIndex: Sendable {
     ]
 
     /// Built-in spoken-name aliases: query -> app name to resolve.
-    public static let aliases: [String: String] = [
+    public static var aliases: [String: String] {
+        builtInAliases.merging(Desktops.current.appAliases) { $1 }
+    }
+
+    private static let builtInAliases: [String: String] = [
         "email": "mail",
         "e-mail": "mail",
         "email app": "mail",
@@ -71,7 +75,8 @@ public struct AppIndex: Sendable {
                     }
                 }
             }
-            AppIndex.saveCached(apps: Array(byBundle.values), dirs: dirs)
+            // No app folders, as on Linux: nothing worth a cache file.
+            if !byBundle.isEmpty { AppIndex.saveCached(apps: Array(byBundle.values), dirs: dirs) }
         }
         let runningApps = running ?? Desktops.current.apps()
         for app in runningApps where byBundle[app.bundleId] == nil {
