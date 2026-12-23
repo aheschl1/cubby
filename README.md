@@ -467,11 +467,27 @@ SKYFALL_LIVE_HOST=$(hostname) skyfall-linux --live "open the calculator"
 skyfall-linux stop                           # end it now, from anywhere
 ```
 
-It stops instead of guessing: on a password or permission prompt, a pick below
-0.9, a control that is gone or not unique, another window in front, or any
-error. Risky steps wait for a typed "yes". It clicks only what offers an
-accessibility action, so the rows of many GTK 4 lists are out of reach, and it
-does not scroll or look at pixels.
+It does not guess: it never clicks on a pick below 0.9 or a control that is gone
+or not unique, and it stops at password and permission prompts, when another app
+comes to the front, and when the model server is gone. Risky steps wait for a typed "yes".
+
+By default the model plans every step: it sees the request, what was done so far
+and the front window as text, and proposes one step (click, double or right
+click, type, add, press keys, scroll, open an app, ask you, done). The picker
+then has to find each click from its description, in two orders, at 0.9. A step
+that fails is not sent again on the same screen; the planner hears why and looks
+for another way. `--rules` uses the word rules of `NextStep.swift` instead.
+
+- `--keyboard` lets it press keys and use the pointer on controls that offer no
+  accessibility action, such as list rows in GTK 4. GNOME asks you once.
+- It asks before anything that sends, buys, deletes, installs or closes, before
+  writing over a longer text, and before every click on something it only sees
+  in a screenshot.
+- It never types passwords or into terminals, and stops at system prompts.
+- `SKYFALL_PLANNER_ENDPOINT` (with `SKYFALL_PLANNER_MODEL` and
+  `SKYFALL_PLANNER_API_KEY`) sends planning to another server, under the same
+  loopback-only rule. That server sees the text of your windows.
+- Pointer clicks need a display scale of 100%.
 
 `scripts/test_linux.sh` builds and tests the core and this agent. `Package.swift`
 lists only those on Linux, so building there rewrites `Package.resolved`; do

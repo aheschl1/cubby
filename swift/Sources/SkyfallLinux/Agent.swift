@@ -23,6 +23,8 @@ public struct AgentOptions: Sendable {
 
 public enum Outcome: Equatable, Sendable {
     case finished
+    /// The open planner's own word that it is done, with its answer.
+    case answered(String)
     /// Preview: the step that would be next.
     case preview(String)
     case stopped(String)
@@ -54,11 +56,11 @@ public final class Agent {
     /// No pick below this is acted on, first step or not.
     static let confidence = 0.9
 
-    private let desktop: LinuxDesktop
-    private let model: any Model
-    private let options: AgentOptions
-    private let confirm: (String) -> Bool
-    private let log: (String) -> Void
+    let desktop: LinuxDesktop
+    let model: any Model
+    let options: AgentOptions
+    let confirm: (String) -> Bool
+    let log: (String) -> Void
     private var done: [String] = []
     private var lastField: Element?
 
@@ -124,7 +126,9 @@ public final class Agent {
                 try perform(current, on: now)
                 steps += 1
                 done.append(summary)
-                screen = try settled(after: now, opened: action)
+                if case .open = action { screen = try settled(after: now, mayLeave: true) } else {
+                    screen = try settled(after: now, mayLeave: false)
+                }
                 if case .press = action, lastField?.node?.inPage != true, screen.title == now.title,
                     treeFingerprint(screen.elements) == treeFingerprint(now.elements) {
                     return .stopped("I sent \(summary), but nothing changed that I can see.")
@@ -174,7 +178,7 @@ public final class Agent {
 
     /// The same action on the control as it is now. The identical object must
     /// still be there with the same role, name and state.
-    private func retarget(_ action: PlannedAction, on screen: Screen) throws -> PlannedAction {
+    func retarget(_ action: PlannedAction, on screen: Screen) throws -> PlannedAction {
         guard let target = action.targetElement else { return action }
         let same = screen.elements.filter {
             $0.node?.ref == target.node?.ref && $0.role == target.role && $0.label == target.label && $0.on == target.on
@@ -234,30 +238,46 @@ public final class Agent {
     }
 
     /// The history form `planNextStep` reads.
-    private func summary(_ action: PlannedAction) -> String {
+    func summary(_ action: PlannedAction) -> String {
         switch action {
         case .click(let element, _, _):
             return "click \(element.label)" + (element.context.map { " (\($0))" } ?? "") + switchNote(element)
         case .type(let text, let into): return "type \"\(text)\"" + (into.map { " into \($0.label)" } ?? "")
         case .press(let combo): return "press \(combo.keys)"
         case .open(let app): return "open \(app.name)"
+        case .scroll(let direction, _, _): return "scroll \(direction.rawValue)"
+        case .clickPoint(let x, let y, let target): return "click on \(target) by sight, at \(Int(x)), \(Int(y))"
         default: return "\(action)"
         }
     }
 
+    /// The screen, with patience for a window that is just closing or loading.
+    /// Prompts are never waited out.
+    func look() throws -> Screen {
+        for _ in 0..<8 {
+            do { return try desktop.read() } catch let stop as HardStop { throw stop } catch {
+                Thread.sleep(forTimeInterval: options.settle)
+            }
+        }
+        return try desktop.read()
+    }
+
     /// The screen once it holds still. Only opening an app may change which
     /// app is in front.
-    private func settled(after before: Screen, opened action: PlannedAction) throws -> Screen {
+    func settled(after before: Screen?, mayLeave: Bool) throws -> Screen {
         let deadline = Date().addingTimeInterval(options.settleLimit)
+        let patience = Date().addingTimeInterval(min(2.5, options.settleLimit))
         var last: Screen?
         while true {
             Thread.sleep(forTimeInterval: options.settle)
-            let next = try desktop.read()
-            if case .open = action {} else if next.pid != before.pid {
+            let next = try mayLeave ? look() : desktop.read()
+            if !mayLeave, let before, next.pid != before.pid {
                 throw SkyfallError("Another app came to the front.")
             }
+            // Nothing to see yet may only mean that it takes a moment.
+            let waiting = next.busy || before?.content == next.content && Date() < patience
             if let last, last.windowId == next.windowId,
-                treeFingerprint(last.elements) == treeFingerprint(next.elements) || Date() > deadline {
+                !waiting && last.state == next.state || Date() > deadline {
                 return next
             }
             last = next

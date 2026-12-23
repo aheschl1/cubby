@@ -13,8 +13,21 @@ public struct Screen: Sendable {
     public var appName: String
     public var title: String
     public var elements: [Element]
+    /// A page in it is still loading.
+    var busy = false
 
     /// Enough of the names to tell a terminal or mail app by any of them.
+    /// Everything that tells whether a step had an effect.
+    var state: String {
+        (focused?.node?.ref ?? "") + "\u{1d}" + content
+    }
+
+    /// The same without the focus, which moves before anything else does.
+    var content: String {
+        title + "\u{1d}" + elements.map { "\($0.role)\u{1f}\($0.label)\u{1f}\($0.on.map(String.init) ?? "")\u{1f}\($0.enabled)\u{1f}\($0.node?.value ?? "")\u{1f}\($0.node?.fullText ?? "")\u{1f}\($0.node?.states.contains("selected") == true)" }
+            .joined(separator: "\u{1e}")
+    }
+
     var appNames: String { "\(appName) \(appId)" }
 
     var focused: Element? {
@@ -29,18 +42,28 @@ public struct Screen: Sendable {
     }
 }
 
+/// What ends a run for good: prompts that are the person's to answer, and
+/// things the agent never does. Any other error is one step that failed.
+struct HardStop: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
 public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private let tools: any ToolServer
     private let reader: any TreeReader
     private let installed: [AppRef]
+    /// Whether it may use the pointer and the keyboard themselves.
+    private let keyboard: Bool
     private let launch: @Sendable (AppRef) throws -> Void
 
     /// The closures are what tests replace.
     public init(
         tools: any ToolServer, reader: any TreeReader, apps: [AppRef] = DesktopEntries.installed(),
+        keyboard: Bool = false,
         launch: @escaping @Sendable (AppRef) throws -> Void = DesktopEntries.launch
     ) {
-        (self.tools, self.reader, self.installed, self.launch) = (tools, reader, apps, launch)
+        (self.tools, self.reader, self.installed, self.keyboard, self.launch) = (tools, reader, apps, keyboard, launch)
     }
 
     // MARK: Reading
@@ -48,7 +71,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// Throws while a password or permission prompt is open.
     private func requireNoPrompt(_ dialogs: [String]) throws {
         guard dialogs.isEmpty else {
-            throw SkyfallError(dialogs.contains("locked")
+            throw HardStop(dialogs.contains("locked")
                 ? "The screen is locked." : "A system prompt is open. Passwords and permissions are yours to give.")
         }
         let windows = try tools.call("list_windows", []).get("windows")?.arrayValue ?? []
@@ -56,7 +79,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
             let pid = Int32(truncatingIfNeeded: window.get("pid")?.intValue ?? 0)
             if Prompts.isPromptOwner([
                 window.get("app_id")?.stringValue, window.get("wm_class")?.stringValue, Prompts.processName(pid),
-            ]) { throw SkyfallError("A system prompt is open. Passwords and permissions are yours to give.") }
+            ]) { throw HardStop("A system prompt is open. Passwords and permissions are yours to give.") }
         }
     }
 
@@ -80,7 +103,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         let appId = window.get("app_id")?.stringValue ?? window.get("wm_class")?.stringValue ?? ""
         return Screen(
             windowId: id, pid: Int32(truncatingIfNeeded: pid), appId: appId, appName: name(appId),
-            title: window.get("title")?.stringValue ?? "", elements: Roles.elements(reading.tree)
+            title: window.get("title")?.stringValue ?? "", elements: Roles.elements(reading.tree, keyboard: keyboard),
+            busy: reading.tree.contains { $0.get("states")?.arrayValue?.contains(.string("busy")) == true }
         )
     }
 
@@ -93,7 +117,13 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 
     /// Tool answers with `ok: false` did nothing, or cannot say.
     private func act(_ tool: String, _ arguments: [(String, JSONValue)]) throws {
-        let reply = try tools.call(tool, arguments)
+        var reply = try tools.call(tool, arguments)
+        // The first text for an app without such a route: nothing was sent,
+        // and the same call again goes through the keyboard.
+        if keyboard, let background = reply.get("background"), background.get("retry_to_continue")?.boolValue == true,
+            background.get("delivered")?.boolValue == false {
+            reply = try tools.call(tool, arguments)
+        }
         guard reply.get("ok")?.boolValue == true else {
             throw SkyfallError("\(tool): \(reply.get("message")?.stringValue?.prefix(300) ?? "no confirmation that it worked")")
         }
@@ -105,23 +135,37 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     }
 
     func click(_ element: Element, on screen: Screen) throws {
-        guard let action = element.node?.clickAction else {
+        guard let node = element.node, let action = node.clickAction else {
+            if keyboard, element.node?.needsPointer == true { return try point(at: element, on: screen) }
             throw SkyfallError("\(element.label) offers no click to accessibility tools.")
         }
         try act("perform_action", target(element, screen) + [("action", .string(action))])
     }
 
+    enum Typing { case asBefore, replace, add }
+
     /// Search and address fields take the text in place of what they hold;
     /// anything else keeps its content.
-    func type(_ text: String, into element: Element, on screen: Screen) throws {
+    func type(_ text: String, into element: Element, on screen: Screen, how: Typing = .asBefore) throws {
+        if element.role == "AXSlider" {
+            return try act("set_value", target(element, screen) + [("value", .string(text))])
+        }
         guard isTextField(element.role), element.node?.isSecure == false else {
             throw SkyfallError("\(element.label) is not a field I type into.")
         }
         let field = FocusedField(role: element.role, label: element.label, inPage: element.node?.inPage == true)
         // `set_value` reads a number as a slider position only on sliders.
-        if element.role == "AXTextField", field.isSearchOrAddress {
+        let holds = element.node?.value?.isEmpty == false
+        let isLine = element.role == "AXTextField"
+        let replaces = switch how {
+        case .replace: holds || isLine
+        case .add: false
+        case .asBefore: isLine && field.isSearchOrAddress
+        }
+        if replaces {
             try act("set_value", target(element, screen) + [("value", .string(text))])
         } else {
+            if how == .add, holds, let ref = element.node?.ref { try reader.moveToEnd(ref) }
             try act("type_text", target(element, screen) + [("text", .string(text)), ("delivery", .string("background"))])
         }
     }
@@ -133,9 +177,73 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
             return try act("press_key", target(focused, screen) + [("key", .string("Enter")), ("delivery", .string("background"))])
         }
         guard allowKeyboard else {
-            throw SkyfallError("Pressing \(linuxKeys(combo)) needs keyboard access. Run again with --keyboard; GNOME will ask you.")
+            throw HardStop("Pressing \(linuxKeys(combo)) needs keyboard access. Run again with --keyboard; GNOME will ask you.")
         }
         try act("press_key", [("key", .string(linuxKeys(combo))), ("window_id", .int(screen.windowId))])
+    }
+
+    /// The pointer, on the middle of a control. For those without an action of
+    /// their own, and for double and right clicks, which have none.
+    func point(at element: Element, on screen: Screen, count: Int = 1, button: String = "left") throws {
+        guard let ref = element.node?.ref else { throw SkyfallError("\(element.label) is not a live control.") }
+        for _ in 0..<Self.maxScrolls {
+            guard let spot = try reader.center(ref) else { throw SkyfallError("\(element.label) has no place on the screen.") }
+            let place = try onScreen(spot, of: element, on: screen)
+            guard let way = spot.scroll else {
+                return try act("click", place + [("button", .string(button)), ("click_count", .int(count))])
+            }
+            try act("scroll", place + [("direction", .string(way)), ("pages", .number(0.6))])
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        throw SkyfallError("\(element.label) does not scroll into view.")
+    }
+
+    /// How often it scrolls a pane to get to a control.
+    static let maxScrolls = 25
+
+    private func onScreen(_ spot: Spot, of element: Element, on screen: Screen) throws -> [(String, JSONValue)] {
+        let window = try frontWindow(), bounds = window.get("bounds")
+        guard window.get("window_id")?.intValue == screen.windowId else { throw SkyfallError("Another window came to the front.") }
+        guard let x = bounds?.get("x")?.intValue, let y = bounds?.get("y")?.intValue,
+            let width = bounds?.get("width")?.intValue, let height = bounds?.get("height")?.intValue,
+            (0..<width).contains(spot.x), (0..<height).contains(spot.y)
+        else { throw SkyfallError("\(element.label) is outside its window.") }
+        return [("x", .int(x + spot.x)), ("y", .int(y + spot.y))]
+    }
+
+    private func focus(_ element: Element) throws {
+        guard let ref = element.node?.ref, try reader.focus(ref) else {
+            throw SkyfallError("\(element.label) does not take the focus.")
+        }
+    }
+
+    /// Enter in this field: with the keyboard where that is allowed, since a
+    /// browser ignores the field's own action.
+    func pressEnter(in element: Element, on screen: Screen, allowKeyboard: Bool) throws {
+        guard allowKeyboard else { return try submit(element, on: screen) }
+        try focus(element)
+        try act("press_key", [("key", .string("Enter")), ("window_id", .int(screen.windowId))])
+    }
+
+    func scroll(_ direction: Direction, on screen: Screen) throws {
+        try act("scroll", [("window_id", .int(screen.windowId)), ("direction", .string(direction.rawValue)), ("pages", .int(1))])
+    }
+
+    /// The whole screen, for a look at what has no accessibility.
+    func screenshot() throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("skyfall-\(UUID().uuidString).png")
+        _ = try tools.call("screenshot", [("screenshot_file_path", .string(file.path))])
+        return file
+    }
+
+    /// Click at a pixel of the screenshot.
+    func clickPoint(x: Double, y: Double) throws { try act("click", [("x", .int(Int(x))), ("y", .int(Int(y)))]) }
+
+    /// The windows that are open, for the planner.
+    func windowTitles() throws -> [String] {
+        try (tools.call("list_windows", []).get("windows")?.arrayValue ?? []).map {
+            "\(name($0.get("app_id")?.stringValue ?? "")) - \($0.get("title")?.stringValue ?? "")"
+        }
     }
 
     /// Return in the field that was just typed into, focused or not.
@@ -156,14 +264,19 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         }
         var found = try window()
         if found == nil { try launch(app) }
-        let deadline = Date().addingTimeInterval(20)
-        var raised = false
+        let started = Date(), deadline = started.addingTimeInterval(20)
+        var raised = false, again = false
         while Date() < deadline {
             if let front = try? frontWindow(), isIt(front) { return }
             found = try window()
             if let windowId = found?.get("window_id"), !raised {
                 raised = true
                 try act("activate_window", [("window_id", windowId)])
+            }
+            // Some apps end their very first start without a window.
+            if found == nil, !again, Date().timeIntervalSince(started) > 5 {
+                again = true
+                try launch(app)
             }
             Thread.sleep(forTimeInterval: 0.3)
         }
@@ -203,7 +316,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 func linuxKeys(_ combo: KeyCombo) -> String {
     let modifiers = combo.modifiers.map { ["command": "Ctrl", "control": "Ctrl", "option": "Alt", "shift": "Shift"][$0] ?? $0 }
     let names = ["return": "Enter", "escape": "Escape", "delete": "BackSpace", "space": "space", "tab": "Tab",
-        "up": "Up", "down": "Down", "left": "Left", "right": "Right"]
+        "up": "Up", "down": "Down", "left": "Left", "right": "Right", "del": "Delete", "home": "Home", "end": "End",
+        "pageup": "Page_Up", "pagedown": "Page_Down"]
     var unique: [String] = []
     for name in modifiers where !unique.contains(name) { unique.append(name) }
     return (unique + [names[combo.key] ?? combo.key]).joined(separator: "+")

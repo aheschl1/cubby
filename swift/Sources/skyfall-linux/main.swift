@@ -3,13 +3,15 @@ import SkyfallCore
 import SkyfallLinux
 
 let usage = """
-    Usage: skyfall-linux [--live] [--max-steps N] [--keyboard] "request"
+    Usage: skyfall-linux [--live] [--max-steps N] [--keyboard] [--rules] "request"
            skyfall-linux stop     end a running request now
            skyfall-linux screen   print what the front window offers
 
     Without --live nothing is clicked or typed: it prints the next step.
     --live also needs SKYFALL_LIVE_HOST set to this machine's name.
-    --keyboard allows shortcuts; GNOME asks for permission the first time.
+    --keyboard allows shortcuts and lists that only answer to keys; GNOME asks
+    for permission the first time.
+    --rules plans with word rules instead of the model: quick, simple requests.
     The model comes from SKYFALL_MODEL_ENDPOINT (see README).
     """
 
@@ -42,11 +44,14 @@ do {
     if arguments == ["stop"] { stopRunning() }
     var options = AgentOptions()
     var goal: [String] = []
+    var rules = false
+    options.maxSteps = 30
     while !arguments.isEmpty {
         let argument = arguments.removeFirst()
         switch argument {
         case "--live": options.live = true
         case "--keyboard": options.keyboard = true
+        case "--rules": rules = true
         case "--max-steps":
             guard let count = arguments.first.flatMap(Int.init), (1...50).contains(count) else { fail(usage) }
             options.maxSteps = count
@@ -70,7 +75,7 @@ do {
     defer { tools.close() }
     let reader = try ScreenReader()
     defer { reader.close() }
-    let desktop = LinuxDesktop(tools: tools, reader: reader)
+    let desktop = LinuxDesktop(tools: tools, reader: reader, keyboard: options.keyboard)
     Desktops.current = desktop
     if goal == ["screen"] {
         let screen = try desktop.read()
@@ -81,7 +86,14 @@ do {
     guard let backend = try ModelBackend.fromEnvironment() else { fail("Set SKYFALL_MODEL_ENDPOINT. See README.") }
     let model = try backend.makeModel()
     _ = try model.ensureReady()
-    let outcome = Agent(
+    // Another server may plan: SKYFALL_PLANNER_ENDPOINT, under the same rules
+    // about hosts. Picks and points stay with the first one.
+    let environment = ProcessInfo.processInfo.environment
+    let planner: (any PlannerModel)? = try environment["SKYFALL_PLANNER_ENDPOINT"].map {
+        try OpenAIModel(endpoint: $0, profile: .qwen, modelId: environment["SKYFALL_PLANNER_MODEL"],
+            apiKey: environment["SKYFALL_PLANNER_API_KEY"], timeout: 120)
+    } ?? (model as? OpenAIModel)
+    let agent = Agent(
         desktop: desktop, model: model, options: options,
         confirm: { step in
             // Only a person at a terminal can agree.
@@ -90,14 +102,30 @@ do {
             return readLine()?.lowercased() == "yes"
         },
         log: { say($0) }
-    ).run(goal.joined(separator: " "))
+    )
+    let request = goal.joined(separator: " ")
+    let outcome: Outcome
+    if let planner, !rules {
+        outcome = agent.run(request, planner: planner, answer: { question in
+            guard isatty(0) == 1 else { return nil }
+            say("\(question)\n> ", terminator: "")
+            return readLine()
+        })
+    } else {
+        outcome = agent.run(request)
+    }
     switch outcome {
     case .finished: say("Finished.")
+    case .answered(let answer): say("Finished: \(answer)")
     case .preview(let step): say("Next step (preview, nothing done): \(step)")
     case .stopped(let reason):
         say("Stopped: \(reason)")
         exit(2)
     }
+    tools.close()
+    reader.close()
+    // Foundation on Linux may trap while it takes a used URLSession apart.
+    withExtendedLifetime((model, planner)) { exit(0) }
 } catch {
     fail("\(error)")
 }

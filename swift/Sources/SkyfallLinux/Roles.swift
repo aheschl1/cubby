@@ -6,7 +6,7 @@ import SkyfallCore
 // ---------------------------------------------------------------------------
 
 /// The live control behind an element. `ref` names the AT-SPI object itself.
-public final class Node: ElementHandle {
+public final class Node: ElementHandle, @unchecked Sendable {
     public let ref: String
     /// The AT-SPI action a click runs; nil when the control has none.
     let clickAction: String?
@@ -14,6 +14,19 @@ public final class Node: ElementHandle {
     let inPage: Bool
     let isSecure: Bool
     let description: String
+    /// What a field holds, or a slider's position; nil for the rest.
+    var value: String?
+    /// The list row or table line this is in.
+    var row: String?
+    /// A slider's limits, "0 to 2".
+    var range: String?
+    /// It has no name; its label only says what kind of control it is.
+    var isNameless = false
+    /// A longer text than a label has room for.
+    var fullText: String?
+
+    /// No action of its own, but a person could click it.
+    var needsPointer: Bool { clickAction == nil && states.contains("focusable") }
 
     init(ref: String, clickAction: String?, states: Set<String>, inPage: Bool, isSecure: Bool, description: String) {
         (self.ref, self.clickAction, self.states) = (ref, clickAction, states)
@@ -28,6 +41,8 @@ extension Element {
 }
 
 enum Roles {
+    /// How much of a field's text is kept.
+    static let maxValue = 600
     private static let names: [String: String] = [
         "button": "AXButton", "push button": "AXButton", "toggle button": "AXButton",
         "menu button": "AXPopUpButton", "push button menu": "AXPopUpButton", "combo box": "AXPopUpButton",
@@ -38,6 +53,9 @@ enum Roles {
         "list item": "AXRow", "tree item": "AXRow", "table row": "AXRow", "row": "AXRow",
         "table cell": "AXCell", "grid cell": "AXCell",
         "label": "AXStaticText", "static": "AXStaticText", "heading": "AXHeading",
+        "paragraph": "AXStaticText", "statusbar": "AXStaticText", "status bar": "AXStaticText", "section": "AXStaticText",
+        "block quote": "AXStaticText", "description value": "AXStaticText", "description term": "AXStaticText",
+        "notification": "AXStaticText", "log": "AXStaticText", "caption": "AXStaticText",
     ]
     private static let editable: Set<String> = [
         "text", "text box", "entry", "combo box", "spin button", "search box", "editbar", "paragraph", "section",
@@ -47,11 +65,16 @@ enum Roles {
     private static let contextOnly: Set<String> = ["AXStaticText", "AXHeading"]
     /// Only these mean "click" for certain. An entry's "activate" submits it.
     private static let clickActions = ["click", "press", "jump", "toggle", "check", "uncheck", "switch"]
+    /// Controls that react to the pointer even when they offer no action.
+    private static let pointerClicks: Set<String> = [
+        "AXButton", "AXPopUpButton", "AXCheckBox", "AXSwitch", "AXRadioButton", "AXLink", "AXMenuItem", "AXRow", "AXCell",
+    ]
+    private static let rowRoles: Set<String> = ["list item", "tree item", "table row", "row"]
     private static let dialogRoles: Set<String> = ["dialog", "alert", "file chooser", "color chooser"]
 
     /// The elements of one app's tree, in tree order. Controls that do not
     /// show are left out; those that cannot be used stay in as disabled.
-    static func elements(_ tree: [JSONValue]) -> [Element] {
+    static func elements(_ tree: [JSONValue], keyboard: Bool = false) -> [Element] {
         var nodes: [Int: JSONValue] = [:]
         for node in tree { if let index = node.get("index")?.intValue { nodes[index] = node } }
         func role(_ node: JSONValue) -> String { node.get("role")?.stringValue?.lowercased() ?? "" }
@@ -63,10 +86,33 @@ enum Roles {
             }
             return found
         }
+        var kids: [Int: [JSONValue]] = [:]
+        for node in tree { if let parent = node.get("parent_index")?.intValue { kids[parent, default: []].append(node) } }
+        /// All a node says, its children's words in their places: U+FFFC
+        /// stands for a child inside a text.
+        func whole(_ node: JSONValue, depth: Int = 0) -> String {
+            guard depth < 12, let held = node.get("text")?.get("content")?.stringValue, !held.isEmpty else {
+                return node.get("name")?.stringValue ?? ""
+            }
+            let inside = held.contains("\u{FFFC}") ? kids[node.get("index")?.intValue ?? -1] ?? [] : []
+            var parts = held.components(separatedBy: "\u{FFFC}")
+            if parts.count - 1 == inside.count {
+                for (index, kid) in inside.enumerated() { parts[index] += " " + whole(kid, depth: depth + 1) + " " }
+            }
+            return String(parts.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(600))
+        }
+        /// A control without a name is called by the text inside it.
+        func inside(_ node: JSONValue, depth: Int = 0) -> [String] {
+            guard depth < 6 else { return [] }
+            return (kids[node.get("index")?.intValue ?? -1] ?? []).flatMap { kid -> [String] in
+                let own = kid.get("name")?.stringValue ?? whole(kid)
+                return own.isEmpty ? inside(kid, depth: depth + 1) : [own]
+            }
+        }
         func text(_ node: JSONValue) -> String {
-            let raw = node.get("name")?.stringValue ?? node.get("text")?.get("content")?.stringValue ?? ""
-            // U+FFFC stands for a child inside a text.
-            return cleaned(raw.replacingOccurrences(of: "\u{FFFC}", with: " "))
+            let own = cleaned(node.get("name")?.stringValue ?? whole(node))
+            let isControl = names[role(node)].map { !contextOnly.contains($0) && $0 != "AXMenuBarItem" } ?? false
+            return own.isEmpty && isControl ? cleaned(inside(node).joined(separator: ", ")) : own
         }
         var dialogs: [Int: [String]] = [:]
         var dialogOf: [Int: Int] = [:]
@@ -83,6 +129,7 @@ enum Roles {
         }
 
         var result: [Element] = []
+        var origin: [Int] = []
         for node in tree {
             let states = Set(node.get("states")?.arrayValue?.compactMap(\.stringValue) ?? [])
             guard let ref = node.get("object_ref")?.stringValue, states.contains("showing") else { continue }
@@ -99,6 +146,12 @@ enum Roles {
             } else {
                 continue
             }
+            // An open menu is where its items are, not a thing to click.
+            let index = node.get("index")?.intValue ?? -1
+            if atspi == "menu", kids[index]?.contains(where: { role($0).hasSuffix("menu item") }) == true { continue }
+            // A block that only holds others says nothing of its own.
+            if atspi == "section" || atspi == "paragraph", node.get("name") == nil, !states.contains("editable"),
+                (node.get("text")?.get("content")?.stringValue ?? "").allSatisfy({ $0 == "\u{FFFC}" || $0.isWhitespace }) { continue }
             let isField = mapped == "AXTextField" || mapped == "AXTextArea"
             // The label inside a button repeats the button.
             if contextOnly.contains(mapped), let parent = above.first, names[role(parent)] != nil,
@@ -108,18 +161,26 @@ enum Roles {
             if secure { label = node.get("name")?.stringValue.map(cleaned) ?? "Password" }
             if label.isEmpty { label = cleaned(description) }
             if label.isEmpty, isField { label = "Text" }
+            // Still a control that somebody may need, when it is one for sure.
+            let nameless = label.isEmpty && (mapped == "AXSlider" || ["AXButton", "AXPopUpButton", "AXSwitch", "AXCheckBox"].contains(mapped)
+                && states.contains("focusable"))
+            if nameless { label = "unnamed \(atspi)" }
             guard !label.isEmpty else { continue }
 
             let actions = node.get("actions")?.arrayValue?.compactMap(\.stringValue) ?? []
             let click = isField || secure || contextOnly.contains(mapped)
-                ? nil : clickActions.first { wanted in actions.contains { $0.lowercased() == wanted } }
+                ? nil : (clickActions + (mapped == "AXPopUpButton" ? ["open", "close"] : []))
+                    .first { wanted in actions.contains { $0.lowercased() == wanted } }
             let bounds = node.get("bounds")
             func number(_ key: String) -> Double { bounds?.get(key)?.doubleValue ?? 0 }
+            // Laid out above the window's edge: a hidden bar of Firefox.
+            if number("y") < 0, number("y") + number("height") / 2 <= 0 { continue }
+            let byPointer = keyboard && pointerClicks.contains(mapped) && states.contains("focusable")
             let works = states.contains("sensitive") || states.contains("enabled")
             var element = Element(
                 id: "e\(result.count)", role: mapped, label: label,
                 x: number("x"), y: number("y"), width: number("width"), height: number("height"),
-                enabled: works && (isField || click != nil),
+                enabled: works && (isField || mapped == "AXSlider" || click != nil || byPointer),
                 ref: Node(
                     ref: ref, clickAction: click, states: states,
                     inPage: above.contains { role($0) == "document web" }, isSecure: secure, description: description
@@ -127,12 +188,55 @@ enum Roles {
             )
             if states.contains("checkable") || mapped == "AXCheckBox" || mapped == "AXSwitch" {
                 element.on = states.contains("indeterminate") ? nil : states.contains("checked")
+            } else if atspi == "toggle button" || atspi.hasPrefix("radio"), !states.isDisjoint(with: ["checked", "pressed"]) {
+                element.on = true
+            }
+            if let live = element.node {
+                let held = node.get("text")?.get("content")?.stringValue
+                if isField { live.value = String((held ?? "").prefix(maxValue)) }
+                if mapped == "AXPopUpButton" { live.value = node.get("selected")?.stringValue.map(cleaned) }
+                live.isNameless = nameless && mapped != "AXSlider"
+                if mapped == "AXSlider" {
+                    live.value = node.get("value")?.doubleValue.map { "\($0)" }
+                    if let from = node.get("min")?.doubleValue, let to = node.get("max")?.doubleValue { live.range = "\(from) to \(to)" }
+                }
+                if contextOnly.contains(mapped) {
+                    live.fullText = held?.isEmpty == false ? whole(node) : label
+                }
+                live.row = above.first { rowRoles.contains(role($0)) && !text($0).isEmpty }.map(text)
             }
             element.dialog = node.get("index")?.intValue.flatMap { dialogOf[$0] }.flatMap { dialogs[$0] }
                 .map { String($0.joined(separator: " ").prefix(600)) }
             result.append(element)
+            origin.append(index)
         }
+        tellTwinsApart(result, above: origin.map { index in
+            nodes[index].map { parents($0).compactMap { $0.get("index")?.intValue } } ?? []
+        }, name: { nodes[$0].map { cleaned($0.get("name")?.stringValue ?? "") } ?? "" })
         return result
+    }
+
+    /// Controls of the same name get the words around them: what the largest
+    /// block says that holds this one and none of the others.
+    private static func tellTwinsApart(_ elements: [Element], above: [[Int]], name: (Int) -> String) {
+        let usable = elements.indices.filter { elements[$0].enabled }
+        let groups = Dictionary(grouping: usable) {
+            "\(elements[$0].role)\u{1f}\(elements[$0].label)\u{1f}\(elements[$0].node?.row ?? "")"
+        }
+        for group in groups.values where group.count > 1 {
+            var held: [Int: Int] = [:]
+            for member in group { for block in Set(above[member]) { held[block, default: 0] += 1 } }
+            for member in group {
+                let own = above[member].prefix { held[$0] == 1 }
+                guard let block = own.last else { continue }
+                let said = elements.indices.filter {
+                    $0 != member && above[$0].contains(block) && elements[$0].label != elements[member].label
+                }.map { elements[$0].label }
+                var seen: Set<String> = []
+                let words = said.isEmpty ? own.map(name).filter { !$0.isEmpty && $0 != elements[member].label } : said.filter { seen.insert($0).inserted }
+                if !words.isEmpty { elements[member].node?.row = String(words.joined(separator: ", ").prefix(100)) }
+            }
+        }
     }
 
     private static func cleaned(_ text: String) -> String {

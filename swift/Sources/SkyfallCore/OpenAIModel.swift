@@ -156,6 +156,19 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         }.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// A reply in JSON of this shape, with a system turn the server can keep.
+    /// `thinking` is how many tokens it may think first.
+    public func complete(system: String, user: String, schema: JSONValue, maxTokens: Int, thinking: Int = 0) throws -> String {
+        let reply = try chat(
+            [message("system", .string(system)), message("user", .string(user))], maxTokens: maxTokens, thinking: thinking,
+            extra: [("response_format", .object([
+                ("type", .string("json_schema")),
+                ("json_schema", .object([("name", .string("reply")), ("strict", .bool(true)), ("schema", schema)])),
+            ]))]
+        )
+        return reply.get("message")?.get("content")?.stringValue ?? ""
+    }
+
     // MARK: Requests
 
     /// The best target and the model's own probability of answering it. Not
@@ -208,18 +221,22 @@ public final class OpenAIModel: Model, @unchecked Sendable {
 
     /// One greedy, non-thinking completion; returns its first choice.
     private func chat(
-        _ messages: [JSONValue], maxTokens: Int, extra: [(String, JSONValue)] = []
+        _ messages: [JSONValue], maxTokens: Int, thinking: Int = 0, extra: [(String, JSONValue)] = []
     ) throws -> JSONValue {
         let body: JSONValue = .object([
             ("model", .string(modelId)),
             ("messages", .array(messages)),
-            ("max_tokens", .int(maxTokens)),
+            ("max_tokens", .int(maxTokens + thinking)),
             ("temperature", .int(0)),
+        ] + (thinking > 0 ? [
+            ("chat_template_kwargs", .object([("enable_thinking", .bool(true))])),
+            ("thinking_budget_tokens", .int(thinking)),
+        ] : [
             // Both: a server started with a reasoning effort rejects the
             // template switch on its own.
             ("reasoning_effort", .string("off")),
             ("chat_template_kwargs", .object([("enable_thinking", .bool(false))])),
-        ] + extra)
+        ]) + extra)
         var request = Self.request(try localURL(endpoint: endpoint, suffix: "chat/completions"), apiKey: apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

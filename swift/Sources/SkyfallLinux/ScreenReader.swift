@@ -19,9 +19,22 @@ public struct Reading {
     public init(tree: [JSONValue], dialogs: [String]) { (self.tree, self.dialogs) = (tree, dialogs) }
 }
 
+/// A place in a window. With `scroll`, it is the pane that has to be scrolled
+/// that way before the control shows.
+public struct Spot: Sendable {
+    var x: Int, y: Int
+    var scroll: String?
+}
+
 public protocol TreeReader: AnyObject, Sendable {
     /// The window of `pid` with this title. Throws unless all of it was read.
     func read(pid: Int32, title: String) throws -> Reading
+    /// Give the control the keyboard's focus; whether it has it now.
+    func focus(_ ref: String) throws -> Bool
+    /// Put the caret after everything a text holds.
+    func moveToEnd(_ ref: String) throws
+    /// Where the control is in its window; nil when it has no place.
+    func center(_ ref: String) throws -> Spot?
 }
 
 public final class ScreenReader: TreeReader, @unchecked Sendable {
@@ -38,6 +51,18 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
         return Reading(tree: tree, dialogs: dialogs.compactMap(\.stringValue))
     }
 
+    public func moveToEnd(_ ref: String) throws { _ = try ask([("end", .string(ref))]) }
+
+    public func center(_ ref: String) throws -> Spot? {
+        let reply = try ask([("center", .string(ref))]), point = reply.get("center")
+        guard let x = point?[0]?.intValue, let y = point?[1]?.intValue else { return nil }
+        return Spot(x: x, y: y, scroll: reply.get("scroll")?.stringValue)
+    }
+
+    public func focus(_ ref: String) throws -> Bool {
+        try ask([("focus", .string(ref))]).get("focused")?.boolValue == true
+    }
+
     private func ask(_ request: [(String, JSONValue)]) throws -> JSONValue {
         try lock.withLock {
             try pipe.send(JSON.stringify(.object(request)))
@@ -48,7 +73,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
     public func close() { pipe.close() }
 
     private static let program = #"""
-        import json, sys
+        import json, sys, time
         from gi.repository import Gio, GLib
         session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         address = session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
@@ -58,7 +83,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
             address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
         loop = GLib.MainContext.default()
         SPI = "org.a11y.atspi."
-        BITS = {1: "active", 4: "checked", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded",
+        BITS = {1: "active", 3: "busy", 4: "checked", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded",
                 11: "focusable", 12: "focused", 16: "modal", 17: "multi-line", 20: "pressed", 22: "selectable",
                 23: "selected", 24: "sensitive", 25: "showing", 32: "indeterminate", 41: "checkable",
                 42: "has-popup", 43: "read-only"}
@@ -124,7 +149,9 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                     add("bounds", (target, SPI + "Component", "GetExtents", GLib.Variant("(u)", (1,))))
                 if SPI + "Text" in faces and node["role"] != "password text":
                     add("text", (target, SPI + "Text", "GetText", GLib.Variant("(ii)", (0, -1))))
-                if SPI + "Value" in faces: add("value", prop(target, "Value", "CurrentValue"))
+                if SPI + "Value" in faces:
+                    for key, name in (("value", "CurrentValue"), ("min", "MinimumValue"), ("max", "MaximumValue")):
+                        add(key, prop(target, "Value", name))
             for (node, key), reply in zip(where, batch(calls)):
                 node[key] = reply[0] if reply else None
             # Firefox answers GetActions with rubbish, but names each one when asked.
@@ -133,6 +160,21 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
             names = batch([(node["target"], SPI + "Action", "GetName", GLib.Variant("(i)", (i,))) for node, i in asked])
             for (node, i), name in zip(asked, names):
                 node["actions"][i] = name or ("",)
+
+            # A control without a name may be labelled by another object.
+            nameless = [n for n in nodes if not n["name"] and "focusable" in n["states"]]
+            pairs = [(n, label) for n, reply in zip(nameless, batch(
+                         [accessible(n["target"], "GetRelationSet") for n in nameless])) if reply
+                     for kind, targets in reply[0] if kind == 2 for label in targets]
+            names = batch([prop(t, "Accessible", "Name") for _, t in pairs])
+            texts = batch([(t, SPI + "Text", "GetText", GLib.Variant("(ii)", (0, -1))) for _, t in pairs])
+            for (node, _), name, text in zip(pairs, names, texts):
+                said = (name and name[0]) or (text and text[0]) or ""
+                node["name"] = (node["name"] + " " + said).strip()
+            # What a dropdown is set to.
+            combos = [n for n in nodes if n["role"] == "combo box"]
+            for node, reply in zip(combos, batch([accessible(n["target"], "GetAttributes") for n in combos])):
+                if reply and reply[0].get("valuetext"): node["selected"] = reply[0]["valuetext"]
 
         def order(node, out):
             out.append(node)
@@ -186,7 +228,9 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 if node.get("actions"): item["actions"] = [action[0] for action in node["actions"]]
                 if node.get("bounds"): item["bounds"] = dict(zip(("x", "y", "width", "height"), node["bounds"]))
                 if node.get("text"): item["text"] = {"content": node["text"][:2000]}
-                if node.get("value") is not None: item["value"] = node["value"]
+                if node.get("selected"): item["selected"] = node["selected"]
+                for key in ("value", "min", "max"):
+                    if node.get(key) is not None: item[key] = node[key]
                 tree.append(item)
             return tree
 
@@ -202,10 +246,64 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 raise RuntimeError("I can't tell whether a password or permission prompt is open")
             return found + [n["role"] for n in nodes if n["role"] in ("dialog", "alert", "password text")]
 
+        def center(target):
+            """The middle of what shows of a control, in its window. When it is scrolled away: the
+            middle of the pane it is in, and which way to scroll that."""
+            area = None
+            for _ in range(64):
+                extents, parent, role = batch([
+                    (target, SPI + "Component", "GetExtents", GLib.Variant("(u)", (1,))),
+                    prop(target, "Accessible", "Parent"), accessible(target, "GetRoleName")])
+                if extents and extents[0][2] > 0 and extents[0][3] > 0:
+                    x, y, w, h = extents[0]
+                    new = (x, y, x + w, y + h)
+                    seen = new if area is None else (max(area[0], new[0]), max(area[1], new[1]),
+                                                     min(area[2], new[2]), min(area[3], new[3]))
+                    if seen[2] - seen[0] < 2 or seen[3] - seen[1] < 2:
+                        way = ("up" if area[1] < new[1] else "down") if seen[3] - seen[1] < 2 else (
+                               "left" if area[0] < new[0] else "right")
+                        return {"center": [(new[0] + new[2]) // 2, (new[1] + new[3]) // 2], "scroll": way}
+                    area = seen
+                if not parent or parent[0][1] == "/org/a11y/atspi/null" or (role and role[0] in ("frame", "window", "dialog")):
+                    break
+                target = parent[0]
+            return {"center": area and [(area[0] + area[2]) // 2, (area[1] + area[3]) // 2]}
+
+        def scales():
+            state = session.call_sync("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                                      "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None, None, 0, 1000, None)
+            return [monitor[2] for monitor in state.unpack()[2]]
+
         for line in sys.stdin:
             request = json.loads(line)
             missed.clear()
             try:
+                if "center" in request:
+                    name, _, path = request["center"].partition("/")
+                    if any(scale != 1 for scale in scales()):
+                        raise RuntimeError("on a scaled display I can't tell where a control is")
+                    print(json.dumps(center((name, "/" + path))))
+                    continue
+                if "end" in request:
+                    name, _, path = request["end"].partition("/")
+                    target = (name, "/" + path)
+                    count = batch([prop(target, "Text", "CharacterCount")])[0][0]
+                    batch([(target, SPI + "Text", "SetCaretOffset", GLib.Variant("(i)", (count,)))])
+                    if batch([prop(target, "Text", "CaretOffset")])[0][0] != count:
+                        raise RuntimeError("I can't move to the end of this text")
+                    print(json.dumps({"end": count}))
+                    continue
+                if "focus" in request:
+                    name, _, path = request["focus"].partition("/")
+                    target = (name, "/" + path)
+                    batch([(target, SPI + "Component", "GrabFocus", None)])
+                    for _ in range(10):
+                        if "focused" in states(batch([accessible(target, "GetState")])[0]): break
+                        time.sleep(0.05)
+                    else:
+                        raise RuntimeError("no focus")
+                    print(json.dumps({"focused": True}))
+                    continue
                 reply = {"tree": read(request["read"], request["title"]), "dialogs": dialogs()}
                 if missed:
                     reply = {"error": "a part of the screen did not answer"}

@@ -8,7 +8,7 @@
 
 import Foundation
 
-public indirect enum JSONValue: Equatable {
+public indirect enum JSONValue: Sendable, Equatable {
     case string(String)
     case int(Int)
     case number(Double)

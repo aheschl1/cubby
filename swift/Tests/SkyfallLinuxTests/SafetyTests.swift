@@ -8,7 +8,7 @@ import Testing
 // server stands in for the desktop and records every call.
 // ---------------------------------------------------------------------------
 
-private let acting: Set<String> = ["perform_action", "set_value", "type_text", "press_key", "activate_window", "click"]
+let acting: Set<String> = ["perform_action", "set_value", "type_text", "press_key", "activate_window", "click", "scroll"]
 
 final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     var tree: [JSONValue]
@@ -29,7 +29,8 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     var acted: [String] { calls.map(\.tool).filter(acting.contains) }
 
     private func json(_ id: Int, _ pid: Int, _ app: String, _ title: String) -> JSONValue {
-        .object([("window_id", .int(id)), ("pid", .int(pid)), ("app_id", .string(app)), ("title", .string(title))])
+        .object([("window_id", .int(id)), ("pid", .int(pid)), ("app_id", .string(app)), ("title", .string(title)),
+                 ("bounds", .object([("x", .int(100)), ("y", .int(50)), ("width", .int(800)), ("height", .int(600))]))])
     }
 
     func read(pid: Int32, title: String) throws -> Reading {
@@ -37,6 +38,13 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
         onRead(self, reads)
         return Reading(tree: tree, dialogs: try dialogs())
     }
+
+    var focused: [String] = []
+    var ends: [String] = []
+    func moveToEnd(_ ref: String) throws { ends.append(ref) }
+    var spots: [Spot?] = []
+    func center(_ ref: String) throws -> Spot? { spots.isEmpty ? Spot(x: 5, y: 5) : spots.removeFirst() }
+    func focus(_ ref: String) throws -> Bool { focused.append(ref); return tree.contains { $0.get("object_ref")?.stringValue == ref } }
 
     func call(_ tool: String, _ arguments: [(String, JSONValue)]) throws -> JSONValue {
         calls.append((tool, .object(arguments)))
@@ -393,7 +401,7 @@ struct LinuxSafetyTests {
         let desktop = LinuxDesktop(tools: tools, reader: tools, apps: [], launch: { _ in })
         let screen = try desktop.read()
         let combo = KeyCombo(modifiers: ["command"], key: "f")
-        #expect(throws: SkyfallError.self) { try desktop.press(combo, on: screen, allowKeyboard: false) }
+        #expect(throws: HardStop.self) { try desktop.press(combo, on: screen, allowKeyboard: false) }
         #expect(tools.acted.isEmpty)
         try desktop.press(combo, on: screen, allowKeyboard: true)
         #expect(tools.calls.last?.arguments.get("key")?.stringValue == "Ctrl+f")

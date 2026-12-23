@@ -75,12 +75,22 @@ public enum DesktopEntries {
     public static func launch(_ app: AppRef) throws {
         guard let file = app.url else { throw SkyfallError("\(app.name) has no launcher.") }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/gio")
-        process.arguments = ["launch", file]
+        // `gio launch` ends before some of these apps got its message, and
+        // then no window opens.
+        let activates = (try? String(contentsOfFile: file, encoding: .utf8))?
+            .split(separator: "\n").contains("DBusActivatable=true") == true
+        process.executableURL = URL(fileURLWithPath: activates ? "/usr/bin/gapplication" : "/usr/bin/gio")
+        process.arguments = ["launch", activates ? URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent : file]
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = activates ? errors : FileHandle.nullDevice
         // The app outlives this process and must not learn its settings.
         process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SKYFALL_") }
         try process.run()
+        // This one only passes the message on, and says when nobody took it.
+        guard activates else { return }
+        let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw SkyfallError("\(app.name) did not start: \(said.prefix(300))") }
     }
 }
