@@ -23,6 +23,9 @@ public struct AgentOptions: Sendable {
     public var sight = Sight.never
     /// Tokens the open planner may think with on every step.
     public var thinking = 0
+    /// The open planner thinks hard about what the goal needs before its first
+    /// step, and once more, against the source, before it may call it done.
+    public var careful = false
     /// Let keys go through the desktop's keyboard portal.
     public var keyboard = false
     /// How long a screen has to hold still, and how long to wait for that.
@@ -277,20 +280,27 @@ public final class Agent {
         }
     }
 
+    /// How long "loading" counts when nothing on the screen changes any more.
+    static let loadingLimit = 1.5
+
     /// The screen once it holds still. Only opening an app may change which
     /// app is in front.
     func settled(after before: Screen?, mayLeave: Bool) throws -> Screen {
         let deadline = Date().addingTimeInterval(options.settleLimit)
         let patience = Date().addingTimeInterval(min(2.5, options.settleLimit))
-        var last: Screen?
+        // Many a page says it is loading for as long as it is open.
+        let loading = Date().addingTimeInterval(min(Self.loadingLimit, options.settleLimit))
+        var last: Screen?, looked = Date()
         while true {
-            Thread.sleep(forTimeInterval: options.settle)
+            // A look at a large page takes longer than that by itself.
+            Thread.sleep(forTimeInterval: max(0, options.settle - Date().timeIntervalSince(looked)))
+            looked = Date()
             let next = try mayLeave ? look() : desktop.read()
             if !mayLeave, let before, next.pid != before.pid {
                 throw SkyfallError("Another app came to the front.")
             }
             // Nothing to see yet may only mean that it takes a moment.
-            let waiting = next.busy || next.elements.isEmpty && Date() < patience || before?.content == next.content && Date() < patience
+            let waiting = next.busy && Date() < loading || next.elements.isEmpty && Date() < patience || before?.content == next.content && Date() < patience
             if let last, last.windowId == next.windowId,
                 !waiting && last.state == next.state || Date() > deadline {
                 return next

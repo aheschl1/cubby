@@ -15,21 +15,26 @@ public struct Screen: Sendable {
     public var elements: [Element]
     /// A page in it is still loading.
     var busy = false
+    /// The terminal this program runs in. It takes no input while it does.
+    var isOwn = false
+    /// A page too large to read whole: this is what is around the view.
+    var isCut = false
     /// What tools call the window; nothing when none is in front.
     var window: [(String, JSONValue)] { windowId == 0 ? [] : [("window_id", .int(windowId))] }
 
-    /// Enough of the names to tell a terminal or mail app by any of them.
     /// Everything that tells whether a step had an effect.
     var state: String {
-        (focused?.node?.ref ?? "") + "\u{1d}" + content
+        isOwn ? content : (focused?.node?.ref ?? "") + "\u{1d}" + content
     }
 
     /// The same without the focus, which moves before anything else does.
     var content: String {
-        title + "\u{1d}" + elements.map { "\($0.role)\u{1f}\($0.label)\u{1f}\($0.on.map(String.init) ?? "")\u{1f}\($0.enabled)\u{1f}\($0.node?.value ?? "")\u{1f}\($0.node?.fullText ?? "")\u{1f}\($0.node?.states.contains("selected") == true)\u{1f}\($0.node?.isShowing == true)" }
+        // Every line this program logs shows up there.
+        isOwn ? "own" : title + "\u{1d}" + elements.map { "\($0.role)\u{1f}\($0.label)\u{1f}\($0.on.map(String.init) ?? "")\u{1f}\($0.enabled)\u{1f}\($0.node?.value ?? "")\u{1f}\($0.node?.fullText ?? "")\u{1f}\($0.node?.states.contains("selected") == true)\u{1f}\($0.node?.isShowing == true)" }
             .joined(separator: "\u{1e}")
     }
 
+    /// Enough of the names to tell a terminal or mail app by any of them.
     var appNames: String { "\(appName) \(appId)" }
 
     var focused: Element? {
@@ -51,6 +56,15 @@ struct HardStop: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+/// A window as computer-use-linux lists it.
+private extension JSONValue {
+    var windowId: Int? { self.get("window_id")?.intValue }
+    var windowPid: Int? { self.get("pid")?.intValue }
+    var windowTitle: String { self.get("title")?.stringValue ?? "" }
+    var windowApp: String? { self.get("app_id")?.stringValue }
+    var windowClass: String? { self.get("wm_class")?.stringValue }
+}
+
 public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private let tools: any ToolServer
     private let reader: any TreeReader
@@ -58,36 +72,96 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// Whether it may use the pointer and the keyboard themselves.
     private let keyboard: Bool
     private let launch: @Sendable (AppRef) throws -> Void
+    private let launchWindow: @Sendable (AppRef) throws -> Void
+    /// The window of the terminal this program was started in.
+    private var own: Int?
+    /// That terminal has several windows, and any of them may be the one.
+    private var isOneOfSeveral = false
 
     /// The closures are what tests replace.
     public init(
         tools: any ToolServer, reader: any TreeReader, apps: [AppRef] = DesktopEntries.installed(),
         keyboard: Bool = false,
-        launch: @escaping @Sendable (AppRef) throws -> Void = DesktopEntries.launch
+        launch: @escaping @Sendable (AppRef) throws -> Void = DesktopEntries.launch,
+        launchWindow: @escaping @Sendable (AppRef) throws -> Void = DesktopEntries.launchWindow
     ) {
+        self.launchWindow = launchWindow
         (self.tools, self.reader, self.installed, self.keyboard, self.launch) = (tools, reader, apps, keyboard, launch)
+    }
+
+    // MARK: The terminal it runs in
+
+    /// Call it at the start, while that window is still in front. `ancestors`
+    /// are the processes this one was started by.
+    /// Under tmux or screen none of them is the terminal: `hidden`.
+    public func findOwnWindow(ancestors: [Int32], hidden: Bool = false) {
+        func isOwn(_ window: JSONValue) -> Bool {
+            window.windowPid.map { ancestors.contains(Int32(truncatingIfNeeded: $0)) } == true
+        }
+        let terminals = ((try? windows()) ?? []).filter(isOwn), front = try? frontWindow()
+        if let front, isOwn(front) || terminals.count != 1 && hidden && isTerminalApp(front.windowApp ?? front.windowClass) {
+            own = front.windowId
+        } else {
+            own = terminals.count == 1 ? terminals[0].windowId : nil
+        }
+        isOneOfSeveral = own == nil && !terminals.isEmpty
+    }
+
+    /// Whoever started it sits at this desktop, and not at the far end of ssh.
+    public var isStartedHere: Bool { own != nil || isOneOfSeveral }
+    public func raiseOwnWindow() { if let own { raise(own) } }
+
+    /// For a dialog of this program's own: new windows may come up behind.
+    public func raiseWindow(of pid: Int32) {
+        for _ in 0..<20 {
+            if let id = (try? windows())?.first(where: { $0.windowPid == Int(pid) })?.windowId { return raise(id) }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+
+    /// Ask the person something, then bring back the window that was in
+    /// front: they had to leave it to answer.
+    func whileAsking<T>(_ ask: () -> T) -> T {
+        let front = (try? frontWindow())?.windowId
+        let answer = ask()
+        if let front { raise(front) }
+        return answer
+    }
+
+    private func raise(_ window: Int) {
+        func isThere() -> Bool { (try? frontWindow())?.windowId == window }
+        guard !isThere() else { return }
+        try? act("activate_window", [("window_id", .int(window))])
+        for _ in 0..<20 where !isThere() { Thread.sleep(forTimeInterval: 0.1) }
+    }
+
+    func isWindowOpen(_ id: Int) -> Bool {
+        ((try? windows()) ?? []).contains { $0.windowId == id }
     }
 
     // MARK: Reading
 
-    /// Throws while a password or permission prompt is open.
-    private func requireNoPrompt(_ dialogs: [String]) throws {
+    private func windows() throws -> [JSONValue] { try tools.call("list_windows", []).get("windows")?.arrayValue ?? [] }
+
+    /// Throws while a password or permission prompt is open. The windows there
+    /// are otherwise.
+    @discardableResult
+    private func requireNoPrompt(_ dialogs: [String]) throws -> [JSONValue] {
         guard dialogs.isEmpty else {
             throw HardStop(dialogs.contains("locked")
                 ? "The screen is locked." : "A system prompt is open. Passwords and permissions are yours to give.")
         }
-        let windows = try tools.call("list_windows", []).get("windows")?.arrayValue ?? []
+        let windows = try windows()
         for window in windows where window.get("hidden")?.boolValue != true {
-            let pid = Int32(truncatingIfNeeded: window.get("pid")?.intValue ?? 0)
-            if Prompts.isPromptOwner([
-                window.get("app_id")?.stringValue, window.get("wm_class")?.stringValue, Prompts.processName(pid),
-            ]) { throw HardStop("A system prompt is open. Passwords and permissions are yours to give.") }
+            let pid = Int32(truncatingIfNeeded: window.windowPid ?? 0)
+            if Prompts.isPromptOwner([window.windowApp, window.windowClass, Prompts.processName(pid)]) { throw HardStop("A system prompt is open. Passwords and permissions are yours to give.") }
         }
+        return windows
     }
 
     private func frontWindow() throws -> JSONValue {
         guard let window = try tools.call("focused_window", []).get("focused_window"),
-            window.get("window_id")?.intValue != nil, window.get("pid")?.intValue != nil
+            window.windowId != nil, window.windowPid != nil
         else { throw SkyfallError("No window is in front.") }
         return window
     }
@@ -96,22 +170,27 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// window is in front come last, right before whatever the caller does.
     public func read() throws -> Screen {
         let window = try frontWindow()
-        let id = window.get("window_id")!.intValue!, pid = window.get("pid")!.intValue!
-        let reading = try reader.read(pid: Int32(truncatingIfNeeded: pid), title: window.get("title")?.stringValue ?? "")
-        try requireNoPrompt(reading.dialogs)
-        guard try frontWindow().get("window_id")?.intValue == id else {
+        let id = window.windowId!, pid = Int32(truncatingIfNeeded: window.windowPid!)
+        let reading = try reader.read(pid: pid, title: window.windowTitle)
+        let windows = try requireNoPrompt(reading.dialogs)
+        guard try (windows.first { $0.get("focused")?.boolValue == true } ?? frontWindow()).windowId == id else {
             throw SkyfallError("Another window came to the front.")
         }
-        let appId = window.get("app_id")?.stringValue ?? window.get("wm_class")?.stringValue ?? ""
+        let appId = window.windowApp ?? window.windowClass ?? ""
         return Screen(
-            windowId: id, pid: Int32(truncatingIfNeeded: pid), appId: appId, appName: name(appId),
-            title: window.get("title")?.stringValue ?? "", elements: Roles.elements(reading.tree, keyboard: keyboard),
-            busy: reading.tree.contains { $0.get("states")?.arrayValue?.contains(.string("busy")) == true }
+            windowId: id, pid: pid, appId: appId, appName: name(appId),
+            title: window.windowTitle, elements: Roles.elements(reading.tree, keyboard: keyboard),
+            busy: reading.tree.contains { $0.get("states")?.arrayValue?.contains(.string("busy")) == true }, isOwn: id == own,
+            isCut: reading.tree.contains { $0.get("cut")?.boolValue == true }
         )
     }
 
     /// The desktop with no window in front, as after login or in the overview.
     func readEmpty() throws -> Screen {
+        // Not seeing any window is something else than there being none.
+        guard try tools.call("list_windows", []).get("backend")?.stringValue != "unavailable" else {
+            throw HardStop("I can't see any windows: the GNOME extension of computer-use-linux is not running. Log out and in again, then try once more.")
+        }
         try requireNoPrompt(reader.read(pid: 0, title: "").dialogs)
         guard (try? frontWindow()) == nil else { throw SkyfallError("A window came to the front.") }
         return Screen(windowId: 0, pid: 0, appId: "", appName: "none", title: "the desktop, with no window in front", elements: [])
@@ -119,9 +198,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 
     func isOpen(_ app: AppRef) -> Bool {
         let id = DesktopEntries.bareId(app.bundleId)
-        return ((try? tools.call("list_windows", []))?.get("windows")?.arrayValue ?? []).contains {
-            $0.get("app_id")?.stringValue.map(DesktopEntries.bareId) == id
-        }
+        return ((try? windows()) ?? []).contains { $0.windowApp.map(DesktopEntries.bareId) == id }
     }
 
     private func name(_ appId: String) -> String {
@@ -178,12 +255,29 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         case .add: false
         case .asBefore: isLine && field.isSearchOrAddress
         }
-        if replaces {
-            try act("set_value", target(element, screen) + [("value", .string(text))])
-        } else {
-            if how == .add, holds, let ref = element.node?.ref { try reader.moveToEnd(ref) }
-            try act("type_text", target(element, screen) + [("text", .string(text)), ("delivery", .string("background"))])
+        if keyboard, element.node?.keysOnly == true { return try typeByKeys(text, into: element, on: screen, replacing: replaces) }
+        do {
+            if replaces {
+                try act("set_value", target(element, screen) + [("value", .string(text))])
+            } else {
+                if how == .add, holds, let ref = element.node?.ref { try reader.moveToEnd(ref) }
+                try act("type_text", target(element, screen) + [("text", .string(text)), ("delivery", .string("background"))])
+            }
+        } catch let error as SkyfallError where keyboard && "\(error)".contains("does not expose") {
+            // Chrome's fields take no text from accessibility tools, and say so
+            // before anything happened. Keys work.
+            try typeByKeys(text, into: element, on: screen, replacing: replaces)
         }
+    }
+
+    private func typeByKeys(_ text: String, into element: Element, on screen: Screen, replacing: Bool) throws {
+        // The keys go to whatever has the focus: this waits until it is the field.
+        try focus(element)
+        guard try frontWindow().windowId == screen.windowId else { throw SkyfallError("Another window came to the front.") }
+        try act("press_key", [("key", .string(replacing ? "Ctrl+A" : "Ctrl+End"))] + screen.window)
+        // In a page, Enter sends and Tab leaves the field. Neither is meant by a text.
+        let isLine = element.role == "AXTextField"
+        try typeAtFocus(text.replacingOccurrences(of: "\t", with: "    "), on: screen, allowKeyboard: true, lineBreak: isLine ? "Enter" : "Shift+Enter")
     }
 
     /// A command line and Enter, in the terminal that has the focus.
@@ -194,7 +288,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 
     /// Keys for whatever has the focus, such as a cell of a sheet or a
     /// drawing. Line breaks and tabs are the keys themselves.
-    func typeAtFocus(_ text: String, on screen: Screen, allowKeyboard: Bool) throws {
+    func typeAtFocus(_ text: String, on screen: Screen, allowKeyboard: Bool, lineBreak: String = "Enter") throws {
         guard allowKeyboard else { throw HardStop("Typing without a field needs keyboard access. Run again with --keyboard; GNOME will ask you.") }
         var run = ""
         func flush() throws {
@@ -204,7 +298,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         for character in text {
             guard character.isNewline || character == "\t" else { run.append(character); continue }
             try flush()
-            try act("press_key", [("key", .string(character == "\t" ? "Tab" : "Enter"))] + screen.window)
+            try act("press_key", [("key", .string(character == "\t" ? "Tab" : lineBreak))] + screen.window)
         }
         try flush()
     }
@@ -237,17 +331,29 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         throw SkyfallError("\(element.label) does not scroll into view.")
     }
 
+    /// Where the middle of a control is on the screen; nil when it is not in view.
+    func place(of element: Element, on screen: Screen) -> (x: Double, y: Double)? {
+        guard let ref = element.node?.ref, let spot = try? reader.center(ref), spot.scroll == nil,
+            let place = try? onScreen(spot, of: element, on: screen),
+            let x = place[0].1.intValue, let y = place[1].1.intValue
+        else { return nil }
+        return (Double(x), Double(y))
+    }
+
     /// How often it scrolls a pane to get to a control.
     static let maxScrolls = 25
 
     private func onScreen(_ spot: Spot, of element: Element, on screen: Screen) throws -> [(String, JSONValue)] {
         let window = try frontWindow(), bounds = window.get("bounds")
-        guard window.get("window_id")?.intValue == screen.windowId else { throw SkyfallError("Another window came to the front.") }
+        guard window.windowId == screen.windowId else { throw SkyfallError("Another window came to the front.") }
         guard let x = bounds?.get("x")?.intValue, let y = bounds?.get("y")?.intValue,
-            let width = bounds?.get("width")?.intValue, let height = bounds?.get("height")?.intValue,
-            (0..<width).contains(spot.x), (0..<height).contains(spot.y)
-        else { throw SkyfallError("\(element.label) is outside its window.") }
-        return [("x", .int(x + spot.x)), ("y", .int(y + spot.y))]
+            let width = bounds?.get("width")?.intValue, let height = bounds?.get("height")?.intValue
+        else { throw SkyfallError("\(element.label) has no place on the screen.") }
+        // What an app counts beyond its window is the shadow, half of it on each side.
+        func inside(_ at: Int, _ says: Int?, _ size: Int) -> Int { at - max(0, (says ?? size) - size) / 2 }
+        let left = inside(spot.x, spot.frame?.width, width), top = inside(spot.y, spot.frame?.height, height)
+        guard (0..<width).contains(left), (0..<height).contains(top) else { throw SkyfallError("\(element.label) is outside its window.") }
+        return [("x", .int(x + left)), ("y", .int(y + top))]
     }
 
     private func focus(_ element: Element) throws {
@@ -261,27 +367,33 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     func pressEnter(in element: Element, on screen: Screen, allowKeyboard: Bool) throws {
         guard allowKeyboard else { return try submit(element, on: screen) }
         try focus(element)
-        try act("press_key", [("key", .string("Enter")), ("window_id", .int(screen.windowId))])
+        try act("press_key", [("key", .string("Enter"))] + screen.window)
     }
 
     func scroll(_ direction: Direction, on screen: Screen) throws {
         try act("scroll", screen.window + [("direction", .string(direction.rawValue)), ("pages", .int(1))])
     }
 
-    /// The whole screen, for a look at what has no accessibility.
-    func screenshot() throws -> URL {
+    /// The whole screen, for a look at what has no accessibility, and how
+    /// large that is for the pointer: the picture of a large screen is smaller.
+    func screenshot() throws -> (file: URL, width: Double, height: Double) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("skyfall-\(UUID().uuidString).png")
-        _ = try tools.call("screenshot", [("screenshot_file_path", .string(file.path))])
-        return file
+        removeWhenStopped(file)
+        let reply = try tools.call("screenshot", [("screenshot_file_path", .string(file.path))])
+        if let width = reply.get("coordinate_width")?.doubleValue, let height = reply.get("coordinate_height")?.doubleValue,
+            width > 0, height > 0 { return (file, width, height) }
+        let size = try imagePixelSize(file)
+        return (file, size.0, size.1)
     }
 
-    /// Click at a pixel of the screenshot.
+    /// Click at a point of the screen.
     func clickPoint(x: Double, y: Double) throws { try act("click", [("x", .int(Int(x))), ("y", .int(Int(y)))]) }
 
     /// The windows that are open, for the planner.
     func windowTitles() throws -> [String] {
-        try (tools.call("list_windows", []).get("windows")?.arrayValue ?? []).map {
-            "\(name($0.get("app_id")?.stringValue ?? "")) - \($0.get("title")?.stringValue ?? "")"
+        try windows().map {
+            "\(name($0.windowApp ?? "")) - \($0.windowTitle)"
+                + ($0.windowId == own && own != nil ? " (the terminal you run in, not usable)" : "")
         }
     }
 
@@ -294,26 +406,26 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// in front.
     public func open(_ app: AppRef) throws {
         let id = DesktopEntries.bareId(app.bundleId)
-        func isIt(_ window: JSONValue) -> Bool {
-            [window.get("app_id")?.stringValue, window.get("wm_class")?.stringValue]
-                .contains { $0.map(DesktopEntries.bareId) == id }
+        func isApp(_ window: JSONValue) -> Bool {
+            [window.windowApp, window.windowClass].contains { $0.map(DesktopEntries.bareId) == id }
         }
-        func window() throws -> JSONValue? {
-            try tools.call("list_windows", []).get("windows")?.arrayValue?.first(where: isIt)
-        }
+        /// Its own terminal is no use: it needs another window of that app.
+        func isIt(_ window: JSONValue) -> Bool { isApp(window) && window.windowId != own }
+        func window() throws -> JSONValue? { try windows().first(where: isIt) }
         var found = try window()
-        if found == nil { try launch(app) }
+        if found == nil { try windows().contains(where: isApp) ? launchWindow(app) : launch(app) }
         let started = Date(), deadline = started.addingTimeInterval(20)
-        var raised = false, again = false
+        var raised = 0, again = false
         while Date() < deadline {
             if let front = try? frontWindow(), isIt(front) { return }
             found = try window()
-            if let windowId = found?.get("window_id"), !raised {
-                raised = true
-                try act("activate_window", [("window_id", windowId)])
+            // GNOME may take its time, or drop the first try.
+            if let windowId = found?.windowId, Date().timeIntervalSince(started) >= Double(raised) {
+                raised += 1
+                try? act("activate_window", [("window_id", .int(windowId))])
             }
             // Some apps end their very first start without a window.
-            if found == nil, !again, Date().timeIntervalSince(started) > 5 {
+            if found == nil, !again, Date().timeIntervalSince(started) > 5, try !windows().contains(where: isApp) {
                 again = true
                 try launch(app)
             }
@@ -326,8 +438,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 
     public func frontApp() -> DesktopApp? {
         guard let window = try? frontWindow() else { return nil }
-        let id = window.get("app_id")?.stringValue ?? ""
-        return DesktopApp(name: name(id), bundleId: id, pid: Int32(truncatingIfNeeded: window.get("pid")?.intValue ?? 0))
+        let id = window.windowApp ?? ""
+        return DesktopApp(name: name(id), bundleId: id, pid: Int32(truncatingIfNeeded: window.windowPid ?? 0))
     }
 
     public func app(pid: Int32) -> DesktopApp? { frontApp().flatMap { $0.pid == pid ? $0 : nil } }
@@ -343,8 +455,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     }
 
     public func displays() -> [DisplayGeometry] { [] }
-    /// Clicks go to accessibility elements only, so nothing looks at pixels.
-    public func capture(maxWidth: UInt32) throws -> DesktopCapture { throw SkyfallError("screenshots are not used on Linux") }
+    /// The Linux loop takes its pictures with `screenshot()`.
+    public func capture(maxWidth: UInt32) throws -> DesktopCapture { throw SkyfallError("the core takes no pictures on Linux") }
     public func focusedField(pid: Int32?) -> FocusedField? { (try? read())?.focusedField }
     public func openDialogText() -> String? { (try? read())?.elements.lazy.compactMap(\.dialog).first }
     public func apps() -> [AppRef] { installed }

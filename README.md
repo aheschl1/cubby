@@ -474,9 +474,9 @@ comes to the front, and when the model server is gone. Risky steps wait for a ty
 By default the model plans every step: it sees the request, what was done so far
 and the front window as text, and proposes one step (click, double or right
 click, type, add, press keys, scroll, open an app, ask you, done). The picker
-then has to find each click from its description, in two orders, at 0.9. A step
-that fails is not sent again on the same screen; the planner hears why and looks
-for another way. `--rules` uses the word rules of `NextStep.swift` instead.
+then has to find each risky click from its description, at 0.9. A step that
+fails is not sent again on the same screen; the planner hears why and looks for
+another way. `--rules` uses the word rules of `NextStep.swift` instead.
 
 - `--keyboard` lets it press keys and use the pointer on controls that offer no
   accessibility action, such as list rows in GTK 4. GNOME asks you once.

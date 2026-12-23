@@ -22,6 +22,8 @@ public final class Node: ElementHandle, @unchecked Sendable {
     var range: String?
     /// It has no name; its label only says what kind of control it is.
     var isNameless = false
+    /// A field that takes text from the keyboard only, as in Chrome.
+    var keysOnly = false
     /// A shell's screen: what is typed there runs.
     var isTerminal = false
     /// A longer text than a label has room for.
@@ -73,6 +75,8 @@ enum Roles {
     private static let pointerClicks: Set<String> = [
         "AXButton", "AXPopUpButton", "AXCheckBox", "AXSwitch", "AXRadioButton", "AXLink", "AXMenuItem", "AXRow", "AXCell",
     ]
+    /// AT-SPI roles of what may be clicked.
+    static let clicked = names.filter { !contextOnly.contains($0.value) }.keys.sorted()
     private static let rowRoles: Set<String> = ["list item", "tree item", "table row", "row"]
     private static let dialogRoles: Set<String> = ["dialog", "alert", "file chooser", "color chooser"]
 
@@ -202,6 +206,7 @@ enum Roles {
                 let held = node.get("text")?.get("content")?.stringValue
                 if isField { live.value = atspi == "terminal" ? held ?? "" : String((held ?? "").prefix(maxValue)) }
                 live.isTerminal = atspi == "terminal"
+                live.keysOnly = node.get("keys_only")?.boolValue == true
                 if mapped == "AXPopUpButton" { live.value = node.get("selected")?.stringValue.map(cleaned) }
                 live.isNameless = nameless && mapped != "AXSlider"
                 if mapped == "AXSlider" {
@@ -209,7 +214,8 @@ enum Roles {
                     if let from = node.get("min")?.doubleValue, let to = node.get("max")?.doubleValue { live.range = "\(from) to \(to)" }
                 }
                 if contextOnly.contains(mapped) {
-                    live.fullText = held?.isEmpty == false ? whole(node) : label
+                    let all = whole(node).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(600)
+                    live.fullText = all.isEmpty ? label : String(all)
                 }
                 live.row = above.first { rowRoles.contains(role($0)) && !text($0).isEmpty }.map(text)
             }

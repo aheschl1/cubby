@@ -5,8 +5,8 @@ import SkyfallCore
 // The loop around the open planner
 //
 // What it proposes is a wish. The screen is read again right before anything
-// happens. A risky click has to be found again by the picker, twice, and
-// risky steps go to the person.
+// happens. A risky click has to be found again by the picker, and risky steps
+// go to the person.
 //
 // A step that fails does not end the run. The screen is read anew, the
 // planner hears what went wrong and picks its next step; the failed one is
@@ -23,6 +23,8 @@ extension Agent {
     static let maxRepeats = 2
     /// Tokens to think with after a step went wrong, a few seconds' worth.
     static let thinking = 600
+    /// Tokens for the thoughts that a careful run starts and ends with.
+    static let hardThinking = 3000
 
     /// `answer` gets the person's reply to a question; nil when nobody is
     /// there.
@@ -35,6 +37,9 @@ extension Agent {
             /// What happened since the planner was last asked.
             var history = [PlannerPrompt.opening(goal: goal, apps: apps.map(\.name))]
             var stumbled = false, asksToSee = false
+            /// Think hard about the next step: at the start, and when it wants to finish.
+            var ponders = options.careful, checked = !options.careful
+            if ponders { history.append(PlannerPrompt.beforeStart) }
             let sees = options.sight != .never
             var steps = 0, rejected = 0, failed = 0
             /// Steps that did nothing on the screen as it still is.
@@ -44,61 +49,139 @@ extension Agent {
             var taken: [String: Int] = [:], seen: [String: Int] = [:]
             /// Steps that failed on the way and may have happened all the same.
             var unclear: Set<String> = []
+            /// What buttons without a name do, going by the picture; nil when it can't tell.
+            var looks: [String: String?] = [:]
+            /// The microphone beside an empty message is the button that sends a written one.
+            func moment(of element: Element, on screen: Screen) -> String {
+                ([element.node?.ref ?? "", screen.title] + screen.elements.filter { isTextField($0.role) }.map { $0.node?.value ?? "" })
+                    .joined(separator: "\u{1f}")
+            }
+            func isRisky(_ action: PlannedAction, _ step: Proposal, on screen: Screen) -> Bool {
+                guard case .click(var element, let x, let y) = action, let seen = looks[moment(of: element, on: screen)] ?? nil
+                else { return isRiskyStep(action, step, goal: goal, on: screen) }
+                element.node?.isNameless = false
+                // "Sends the message" is to send it.
+                var said = words(seen), wordings = [seen]
+                if let verb = said.first, verb.hasSuffix("s") {
+                    for ending in [1, 2] {
+                        said[0] = String(verb.dropLast(ending))
+                        wordings.append(said.joined(separator: " "))
+                    }
+                }
+                return wordings.contains {
+                    element.label = $0
+                    return isRiskyStep(.click(element: element, x: x, y: y), step, goal: goal, on: screen)
+                }
+            }
+            /// Steps the person agreed to that could not be taken yet, and when.
+            var agreed: [String: Int] = [:]
+            /// Names it has seen, and those it was told about.
+            var names = Names(), doubted: Set<String> = []
+            names.learn(goal)
+            /// What to tell the planner about a name it seems to have made up.
+            func doubt(_ text: String) -> String? {
+                guard let name = names.mixedUp(in: text), doubted.insert(name.said).inserted else { return nil }
+                return "you wrote \"\(name.said)\", which was nowhere on the screens; \"\(name.seen.joined(separator: "\", \""))\" was. Correct it, or repeat the step if you are sure"
+            }
             /// Apps this run opened. One of them may come up late.
             var opened: Set<String> = []
+            /// Steps the planner decided ahead, each with the control it is about.
+            var queue: [(step: Proposal, element: Element?)] = []
+            /// The first step of such a row, and the screen before it.
+            var began = (key: "", state: "")
+            func dropQueue() -> String {
+                defer { queue = [] }
+                return queue.isEmpty ? "" : ". The \(queue.count) after it were NOT DONE either"
+            }
             /// The step is not taken; the planner hears why.
             func reject(_ reason: String) -> Bool {
-                history.append("NOT DONE: \(reason)")
+                history.append("NOT DONE: \(reason)\(dropQueue())")
                 log("   not done: \(reason)")
                 rejected += 1
                 return rejected <= Self.maxRejected
             }
+            func reject(_ reason: String, orStop message: String) throws {
+                if !reject(reason) { throw HardStop(message) }
+            }
             while true {
                 guard steps < options.maxSteps else { return .stopped("That was \(steps) steps, the most I take.") }
-                seen[screen.state, default: 0] += 1
-                PlannerPrompt.trim(&past)
-                let news = history.joined(separator: "\n")
-                let sight = options.sight == .always
-                    || sees && (asksToSee || stumbled || rejected > 0 || PlannerPrompt.saysLittle(screen))
-                // Without a picture it still has the list.
-                let picture = sight ? try? desktop.screenshot() : nil
-                defer { if let picture { try? FileManager.default.removeItem(at: picture) } }
-                asksToSee = false
-                var turn = try planner.plan(
-                    system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
-                    user: PlannerPrompt.user(
-                        goal: goal, news: news, notes: notes, screen: screen, windows: try desktop.windowTitles(),
-                        sees: sees, picture: picture != nil),
-                    image: picture, schema: Proposal.schema(sees: sees),
-                    // Quick while all goes well; it thinks once something did not.
-                    thinking: rejected > 0 || stumbled || seen[screen.state]! > Self.maxRepeats
-                        ? max(Self.thinking, options.thinking) : options.thinking
-                )
-                stumbled = false
-                guard var step = try? Proposal(json: turn.reply) else {
-                    guard reject("that reply was not a step: \(turn.reply.suffix(160))") else { return .stopped("The planner gives no usable step.") }
-                    continue
+                var step: Proposal, hadPicture = false
+                let follows = !queue.isEmpty
+                if follows {
+                    let next = queue.removeFirst()
+                    step = next.step
+                    if let element = next.element {
+                        // Its number is from the list as it was then.
+                        step.id = screen.elements.firstIndex {
+                            $0.node?.ref == element.node?.ref && $0.role == element.role && $0.label == element.label && $0.enabled
+                        }
+                        guard step.id != nil else {
+                            try reject("\(step.kind.rawValue) \"\(element.label)\", which is gone or changed", orStop: "The screen keeps changing.")
+                            screen = try settled(after: nil, mayLeave: true)
+                            continue
+                        }
+                    }
+                } else {
+                    seen[screen.state, default: 0] += 1
+                    names.learn(screen)
+                    PlannerPrompt.trim(&past)
+                    let news = history.joined(separator: "\n")
+                    let sight = options.sight == .always
+                        || sees && (asksToSee || stumbled || rejected > 0 || PlannerPrompt.saysLittle(screen))
+                    // Without a picture it still has the list.
+                    let picture = sight ? try? desktop.screenshot().file : nil
+                    defer { if let picture { try? FileManager.default.removeItem(at: picture) } }
+                    asksToSee = false
+                    var turn = try planner.plan(
+                        system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
+                        user: PlannerPrompt.user(
+                            goal: goal, news: news, notes: notes, screen: screen, windows: try desktop.windowTitles(),
+                            sees: sees, picture: picture != nil),
+                        image: picture, schema: Proposal.schema(sees: sees),
+                        // Quick while all goes well; it thinks once something did not.
+                        thinking: ponders ? Self.hardThinking : rejected > 0 || stumbled || seen[screen.state]! > Self.maxRepeats
+                            ? max(Self.thinking, options.thinking) : options.thinking
+                    )
+                    (stumbled, ponders) = (false, false)
+                    guard let planned = try? Proposal(json: turn.reply) else {
+                        try reject("that reply was not a step: \(turn.reply.suffix(160))", orStop: "The planner gives no usable step.")
+                        continue
+                    }
+                    (step, hadPicture) = (planned, picture != nil)
+                    // Its list would be out of date by the next step.
+                    turn.user = "\(news)\nFront window then: \(screen.appName) - \(screen.title)"
+                    past.append(turn)
+                    history = []
+                    if !step.thought.isEmpty { log("   \(step.thought)") }
+                    if !step.note.isEmpty, !notes.contains(step.note) { notes.append(step.note) }
+                    for next in step.then {
+                        let id = next.id ?? -1
+                        guard id < 0 || screen.elements.indices.contains(id) else { break }
+                        queue.append((next, id < 0 ? nil : screen.elements[id]))
+                    }
                 }
-                // Its list would be out of date by the next step.
-                turn.user = "\(news)\nFront window then: \(screen.appName) - \(screen.title)"
-                past.append(turn)
-                history = []
-                if !step.thought.isEmpty { log("   \(step.thought)") }
-                if !step.note.isEmpty, !notes.contains(step.note) { notes.append(step.note) }
 
                 switch step.kind {
+                case .done where !checked && options.live && steps > 0:
+                    (checked, ponders) = (true, true)
+                    history.append(PlannerPrompt.beforeDone(step.text))
+                    log("   checking the result")
+                    screen = try look()
+                    continue
+                case .done where doubt(step.text).map({ !reject($0) }) == false: continue
                 case .done:
                     if !step.text.isEmpty { return .answered(step.text) }
                     guard reject("done needs the answer or a summary in \"text\"") else { return .answered(step.thought) }
                     continue
                 case .ask:
-                    guard options.live, let reply = answer(step.text), !reply.isEmpty else { return .stopped(step.text) }
+                    guard options.live, let reply = desktop.whileAsking({ answer(step.text) }), !reply.isEmpty else { return .stopped(step.text) }
                     history.append("asked \"\(step.text)\", the person said \"\(reply)\"")
+                    names.learn(reply)
                     screen = try look()
                     continue
                 case .see:
-                    guard picture == nil else {
-                        guard reject("the picture was there already") else { return .stopped("I can't find a next step that works.") }
+                    guard !hadPicture else {
+                        try reject("the picture was there already", orStop: "I can't find a next step that works.")
                         continue
                     }
                     guard options.live else { return .preview("see") }
@@ -110,41 +193,61 @@ extension Agent {
                     rejected += 1
                     guard rejected <= Self.maxRejected else { return .stopped("The screen does not finish loading.") }
                     guard options.live else { return .preview("wait") }
-                    Thread.sleep(forTimeInterval: 1)
-                    screen = try look()
-                    history.append("waited")
+                    let windows = try desktop.windowTitles(), before = screen
+                    for _ in 0..<5 {
+                        Thread.sleep(forTimeInterval: 1)
+                        screen = try look()
+                        if try screen.state != before.state || desktop.windowTitles() != windows { break }
+                    }
+                    history.append(screen.state == before.state ? "waited, nothing changed" : "waited")
                     continue
                 default: break
                 }
 
+                if screen.isOwn, [.click, .doubleClick, .rightClick, .type, .add, .press, .scroll].contains(step.kind) {
+                    try reject(
+                        "this is the terminal you run in, it takes no input. Open the app you need; opening a terminal gives a new window",
+                        orStop: "I can't use the terminal I run in.")
+                    continue
+                }
                 if [.type, .add].contains(step.kind), step.id.map(screen.elements.indices.contains) != true, screen.focused?.node?.isTerminal == true {
                     step.id = screen.elements.firstIndex { $0.node?.ref == screen.focused?.node?.ref }
                 }
                 let shell = step.id.flatMap { screen.elements.indices.contains($0) ? screen.elements[$0] : nil }?.node?.isTerminal == true
                 if [.type, .add].contains(step.kind), shell {
+                    // What a command puts out decides what comes next.
+                    queue = []
                     // A line at a time, and none waits half typed.
                     (step.kind, step.submit) = (.type, true)
                     while step.text.last?.isNewline == true { step.text.removeLast() }
-                    if isDeniedTypedText(step.text) || step.text.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) {
-                        guard reject("I don't run that: one line at a time, and nothing with sudo or that wipes things") else {
-                            return .stopped("I won't type that command.")
-                        }
+                    let denied = isDeniedTypedText(step.text)
+                    if denied || step.text.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) {
+                        try reject(denied ? "I don't run commands with sudo or that wipe things"
+                            : "a terminal takes one line at a time: put it all on one line, or send the lines one by one", orStop: "I won't type that command.")
                         continue
                     }
                 }
+                if [.type, .add].contains(step.kind), let why = doubt(step.text) {
+                    try reject(why, orStop: "I can't find a next step that works.")
+                    continue
+                }
                 if !options.terminal, isTerminalApp(screen.appNames), step.kind != .open {
-                    guard reject("terminals are off limits, go back to another app") else {
-                        return .stopped("I don't work in terminals.")
-                    }
+                    try reject("terminals are off limits, go back to another app", orStop: "I don't work in terminals.")
                     continue
                 }
                 guard let action = try plannedAction(step, on: screen, apps: apps) else {
                     let what = step.kind == .open ? "no app called \"\(step.text)\"" : "\(step.kind.rawValue) \"\(step.target)\(step.text)\" does not fit the list"
-                    guard reject(what) else { return .stopped("I can't find a next step that works.") }
+                    try reject(what, orStop: "I can't find a next step that works.")
                     continue
                 }
                 var sure = ""
-                let risky = isRiskyStep(action, step, goal: goal, on: screen)
+                // A button without a name may do anything: look at it, and ask only if that does not help.
+                if sees, case .click(let element, _, _) = action, element.node?.isNameless == true, element.role != "AXPopUpButton",
+                    case let key = moment(of: element, on: screen) {
+                    if looks[key] == nil { looks[key] = .some(whatItDoes(element, on: screen, planner: planner)) }
+                    log("   it looks like: \((looks[key] ?? nil) ?? "no idea")")
+                }
+                let risky = isRisky(action, step, on: screen)
                 if risky || options.checksEveryClick, case .click(let element, _, _) = action {
                     let twins = screen.elements.filter {
                         $0.enabled && $0.role == element.role && $0.label == element.label && $0.node?.row == element.node?.row
@@ -154,33 +257,42 @@ extension Agent {
                         let why = twins.count > 1
                             ? "there are \(twins.count) of \"\(element.label)\" that look the same to me"
                             : "[\(step.id ?? -1)] is \"\(element.label)\", which does not clearly match \"\(step.target)\""
-                        guard reject(why) else {
-                            return .stopped("I'm not sure enough which control is \(step.target).")
-                        }
+                        try reject(why, orStop: "I'm not sure enough which control is \(step.target).")
                         continue
                     }
                     sure = String(format: " (p = %.2f)", p)
                 }
                 let done = step.kind.prefix + summary(action) + (step.submit ? " and press Enter" : "")
-                if futile.contains(done) {
-                    guard reject("\(done) again, which did not work on this same screen") else { return .stopped("I'm going round in circles.") }
+                if !follows {
+                    began = (done + queue.map { ", \($0.step.kind.rawValue) \($0.element?.label ?? "") \($0.step.text)" }.joined(), screen.state)
+                }
+                if !follows, futile.contains(began.key) {
+                    try reject("\(done) again, which did not work on this same screen", orStop: "I'm going round in circles.")
                     continue
                 }
-                guard taken[done + screen.state, default: 0] < Self.maxRepeats else {
-                    guard reject("\(done): you did that \(Self.maxRepeats) times on this very screen and came back to it. If the goal is reached, or "
-                        + "can't be, finish with done and say so; else go another way") else { return .stopped("I'm going round in circles.") }
+                guard follows || taken[began.key + screen.state, default: 0] < Self.maxRepeats else {
+                    try reject("\(done): you did that \(Self.maxRepeats) times on this very screen and came back to it. If the goal is reached, or "
+                        + "can't be, finish with done and say so; else go another way", orStop: "I'm going round in circles.")
                     continue
                 }
                 guard options.live else { return .preview(done + sure + (risky ? ", after asking you" : "")) }
-                var question = done
-                if step.kind == .type, case .type(let text, .some(let field)) = action, field.node?.isTerminal != true,
-                    let old = field.node?.value, !old.isEmpty {
-                    question = "replace the text \"\(old.prefix(80))\" in \(screen.title) with \"\(text)\""
+                var hints: [String] = []
+                if case .click(let element, _, _) = action, let seen = looks[moment(of: element, on: screen)] ?? nil {
+                    hints.append("Going by the picture, it is for: \(seen.split(whereSeparator: \.isNewline).joined(separator: " "))")
                 }
-                if risky, !confirm(question + (unclear.contains(done) ? " (it failed before and may have happened already)" : "")) { return .stopped("Not confirmed: \(done)") }
+                let question = question(action, step, on: screen, notes: hints)
+                // A yes is for this window as it is.
+                let asked = "\(question)\u{1f}\(screen.windowId)\u{1f}\(screen.title)"
+                if risky, agreed[asked].map({ steps - $0 <= 2 }) != true {
+                    if unclear.contains(done) { hints.append("Skyfall tried this before and saw it fail, but it may have worked. Check before you say yes.") }
+                    guard desktop.whileAsking({ confirm(self.question(action, step, on: screen, notes: hints)) }) else { return .stopped("Not confirmed: \(done)") }
+                    // Going to the terminal and back may close the menu it is in.
+                    agreed[asked] = steps
+                }
 
                 let now = try look()
-                guard now.pid == screen.pid || opened.contains(DesktopEntries.bareId(now.appId)) else {
+                let closed = now.pid != screen.pid && screen.windowId != 0 && !desktop.isWindowOpen(screen.windowId)
+                guard now.pid == screen.pid || closed || opened.contains(DesktopEntries.bareId(now.appId)) else {
                     // The person may have taken over.
                     return .stopped("Another app came to the front.")
                 }
@@ -188,21 +300,22 @@ extension Agent {
                 var stale: String?
                 var current = action
                 if now.windowId != screen.windowId {
-                    stale = "another window is in front now"
+                    stale = closed ? "that window closed" : "another window is in front now"
                 } else if case .clickPoint = action, now.state != screen.state {
                     stale = "the screen changed since the picture was taken"
                 } else {
                     do { current = try retarget(action, on: now) } catch { stale = "\(error)" }
-                    if stale == nil, !risky, isRiskyStep(current, step, goal: goal, on: now) { stale = "the screen changed" }
+                    if stale == nil, !risky, isRisky(current, step, on: now) { stale = "the screen changed" }
                 }
                 if let stale {
                     screen = now
-                    guard reject("\(done): \(stale)") else { return .stopped("The screen keeps changing: \(stale)") }
+                    try reject("\(done): \(stale)", orStop: "The screen keeps changing: \(stale)")
                     continue
                 }
                 log("\(steps + 1). \(done)\(sure)")
                 steps += 1
-                taken[done + screen.state, default: 0] += 1
+                agreed[asked] = nil
+                if !follows { taken[began.key + screen.state, default: 0] += 1 }
                 if case .open(let app) = current { opened.insert(DesktopEntries.bareId(app.bundleId)) }
                 do {
                     try performOpen(current, step.kind, submit: step.submit, on: now)
@@ -213,28 +326,46 @@ extension Agent {
                     failed += 1
                     guard failed <= Self.maxFailed else { return .stopped("Too many steps failed, the last with: \(error)") }
                     log("   failed: \(error)")
-                    history.append("FAILED: \(done): \(error)")
+                    history.append("FAILED: \(done): \(error)\(dropQueue())")
                     unclear.insert(done)
                     stumbled = true
                     screen = try settled(after: now, mayLeave: true)
                     if screen.state != now.state { futile = [] }
-                    futile.insert(done)
+                    futile.insert(follows ? done : began.key)
                     continue
                 }
                 rejected = 0
+                if !queue.isEmpty {
+                    // The next one was decided without waiting for this one to show.
+                    Thread.sleep(forTimeInterval: options.settle / 2)
+                    let next = try look()
+                    history.append("\(steps). \(done)")
+                    if next.windowId == now.windowId, !next.busy { screen = next; continue }
+                    screen = try settled(after: now, mayLeave: true)
+                    if screen.windowId != now.windowId {
+                        history[history.count - 1] += " -> now in front: \(screen.appName) - \(screen.title)\(dropQueue())"
+                    }
+                    continue
+                }
                 screen = try settled(after: now, mayLeave: true)
                 var outcome = "\(steps). \(done)"
+                if case .open(let app) = current, DesktopEntries.bareId(screen.appId) != DesktopEntries.bareId(app.bundleId) || screen.isOwn {
+                    // Not futile: opening it again may be what it takes.
+                    outcome += " -> a window came up and closed again, so it may still be starting: wait, then open it again"
+                    history.append(outcome)
+                    continue
+                }
                 if screen.windowId != now.windowId {
                     outcome += " -> now in front: \(screen.appName) - \(screen.title)"
-                } else if screen.state == now.state {
+                } else if screen.state == (follows ? began.state : now.state) {
                     // Copying, or moving the cursor, is not to be seen.
                     if case .press = action { outcome += " -> sent, nothing to see, as is normal for save, copy, cut and moving the cursor" } else {
                         outcome += " -> nothing changed"
                         stumbled = true
                     }
-                    futile.insert(done)
+                    futile.insert(began.key)
                 }
-                if screen.state != now.state { futile = [] }
+                if screen.state != (follows ? began.state : now.state) { futile = [] }
                 history.append(outcome)
             }
         } catch {
@@ -243,6 +374,51 @@ extension Agent {
     }
 
     // MARK: Checks
+
+    /// What the person is asked: what will happen and in which app on the
+    /// first line, and below it what helps to decide, long texts last.
+    private func question(_ action: PlannedAction, _ step: Proposal, on screen: Screen, notes: [String]) -> String {
+        /// Words of an app or a page. A line break would let them pass for ours.
+        func quoted(_ text: String, _ limit: Int = 80) -> String {
+            let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return "“\(line.prefix(limit))\(line.count > limit ? "…" : "")”"
+        }
+        var first: String, more: [String] = []
+        switch action {
+        case .click(let element, _, _):
+            let verb = step.kind == .doubleClick ? "Double-click" : step.kind == .rightClick ? "Right-click" : "Click"
+            first = "\(verb) \(element.node?.isNameless == true ? "a button without a name" : quoted(element.label))" + switchNote(element)
+            if let row = element.context, row != element.label { more.append("Next to: \(quoted(row))") }
+        case .clickPoint(_, _, let target):
+            first = "Click \(quoted(target))"
+            more.append("Skyfall found it by looking at the screen.")
+        case .type(let text, let field):
+            if step.kind == .type, field?.node?.isTerminal != true, let old = field?.node?.value, !old.isEmpty {
+                first = "Replace the text"
+                more = ["Now: \(quoted(old))", "New: \(quoted(text, .max))"]
+            } else {
+                first = field.map { "Type into \(quoted($0.label))" } ?? "Type"
+                more = ["Text: \(quoted(text, .max))"]
+            }
+            if step.submit { first += " and press Enter" }
+        case .press(let combo):
+            let keys = linuxKeys(combo)
+            first = "Press \(combo.key.count == 1 ? String(keys.dropLast()) + keys.suffix(1).uppercased() : keys)"
+            switch keys {
+            case "Ctrl+w": more.append("This usually closes the tab or window.")
+            case "Ctrl+q": more.append("This usually closes the app.")
+            case "Delete", "BackSpace": more.append("This deletes what is selected.")
+            case "Enter", "space": if let focused = screen.focused { more.append("This is like clicking \(quoted(focused.label))") }
+            default: break
+            }
+        default: first = summary(action)
+        }
+        if screen.windowId != 0 {
+            first += " in \(screen.appName)"
+            more.insert("Window: \(quoted(screen.title))", at: 0)
+        }
+        return (["\(first)?"] + notes + more).joined(separator: "\n")
+    }
 
     /// The proposal as an action on this screen; nil when it does not fit.
     private func plannedAction(_ step: Proposal, on screen: Screen, apps: [AppRef]) throws -> PlannedAction? {
@@ -257,7 +433,8 @@ extension Agent {
             target.context = target.node?.row
             return .click(element: target, x: 0, y: 0)
         case .type, .add:
-            if isDeniedTypedText(step.text) { throw HardStop("I won't type that command.") }
+            // Elsewhere those are words like any other.
+            if isTerminalApp(screen.appNames), isDeniedTypedText(step.text) { throw HardStop("I won't type that command.") }
             guard !step.text.isEmpty else { return nil }
             // No field: the keys go to whatever has the focus.
             if step.id.map({ $0 < 0 }) != false { return .type(text: step.text, into: nil) }
@@ -280,20 +457,19 @@ extension Agent {
         case .look:
             guard !step.target.isEmpty else { return nil }
             let image = try desktop.screenshot()
-            defer { try? FileManager.default.removeItem(at: image) }
+            defer { try? FileManager.default.removeItem(at: image.file) }
             // Not finding it is an answer; the planner may know another way.
-            guard let point = try? model.ground(image: image, target: step.target) else { return nil }
-            let size = try imagePixelSize(image)
+            guard let point = try? model.ground(image: image.file, target: step.target) else { return nil }
             return .clickPoint(
-                x: (Double(point.x) / 1000 * size.0).rounded(), y: (Double(point.y) / 1000 * size.1).rounded(),
+                x: (Double(point.x) / 1000 * image.width).rounded(), y: (Double(point.y) / 1000 * image.height).rounded(),
                 target: step.target
             )
         case .ask, .done, .wait, .see: return nil
         }
     }
 
-    /// The picker has to choose the same control from the planner's words, in
-    /// both orders. Its probability, or nil when it does not.
+    /// The picker has to choose the same control from the planner's words. Its
+    /// probability, or nil when it does not.
     private func checkedPick(_ element: Element, as target: String, on screen: Screen) throws -> Double? {
         let task = "click \(target)"
         /// With its row, so that two controls of one name read differently.
@@ -310,24 +486,41 @@ extension Agent {
         }
         let choices = offered.map { ModelElement(role: $0.role, label: $0.label) }
         let index = offered.firstIndex { $0.node?.ref == element.node?.ref }
-        let first = try model.decide(choices, task: task, shortlist: nil)
-        defer {
-            if first.index != index || first.p < cutoff {
-                let picked = first.index.map { choices[$0].label } ?? "nothing"
-                log(String(format: "   the check picked \"%@\" at %.2f", picked, first.p))
-            }
+        let pick = try model.decide(choices, task: task, shortlist: nil)
+        guard pick.index == index, pick.p >= cutoff else {
+            log(String(format: "   the check picked \"%@\" at %.2f", pick.index.map { choices[$0].label } ?? "nothing", pick.p))
+            return nil
         }
-        guard first.index == index, first.p >= cutoff else { return nil }
-        let second = try model.decideShuffled(choices, task: task, shortlist: nil)
-        guard second.index == index, second.p >= cutoff else { return nil }
-        return min(first.p, second.p)
+        return pick.p
+    }
+
+    /// What a click on this control does, going by the picture.
+    private func whatItDoes(_ element: Element, on screen: Screen, planner: any PlannerModel) -> String? {
+        guard let place = desktop.place(of: element, on: screen), let image = try? desktop.screenshot() else { return nil }
+        defer { try? FileManager.default.removeItem(at: image.file) }
+        let question = """
+            Look at the control at x = \(Int(place.x / image.width * 1000)), y = \(Int(place.y / image.height * 1000)) in this screenshot. Both run from 0 to 1000, \
+            from the top left corner. What does a click on it do? Reply with JSON: "does" is a verb and its object, in at most \
+            eight words, such as "Send the message" or "Open the main menu", or "unknown" when you can't tell for sure.
+            """
+        let shape: JSONValue = .object([
+            ("type", .string("object")), ("required", .array([.string("does")])), ("additionalProperties", .bool(false)),
+            ("properties", .object([("does", .object([("type", .string("string")), ("maxLength", .int(80))]))])),
+        ])
+        // A small icon takes some thought.
+        guard let turn = try? planner.plan(
+                system: "You read screenshots of a Linux desktop.", past: [], user: question, image: image.file, schema: shape, thinking: 300),
+            let said = JSON.parseOptional(turn.reply)?.get("does")?.stringValue, !said.isEmpty, !said.lowercased().contains("unknown")
+        else { return nil }
+        return said
     }
 
     /// Beyond the core's list: what menus and settings of a whole desktop offer.
     private static let alsoRisky = [
         "move to trash", "permanently", "install", "restart", "reboot", "shut down", "power off", "suspend", "share",
-        "replace", "wipe", "clear", "revoke", "deactivate", "unsubscribe", "donate", "subscribe", "upload",
+        "replace", "wipe", "clear", "revoke", "deactivate", "unsubscribe", "donate", "subscribe", "upload", "call",
     ]
+    private static func isAlsoRisky(_ label: String) -> Bool { alsoRisky.contains { containsPhrase(haystack: label, needle: $0) } }
 
     /// The goal of a long task may well say "send" or "delete", which must
     /// not make a question of every step on the way. So the step's own
@@ -343,11 +536,11 @@ extension Agent {
         switch action {
         case .click(let element, _, _):
             return needsConfirmation(task: step.target, label: element.label) || isHighRisk(element)
-                || Self.alsoRisky.contains { containsPhrase(haystack: element.label, needle: $0) }
+                || Self.isAlsoRisky(element.label)
                 || isUnaskedChange(task: goal, element: element) || agreesToRiskyDialog(element)
                 || words(element.label).first == "close" && element.node?.inPage != true
-                // A button without a name may do anything.
-                || element.node?.isNameless == true
+                // A button without a name may do anything; a list only opens.
+                || element.node?.isNameless == true && element.role != "AXPopUpButton"
         // With terminals allowed, working in one is not a question each time.
         case .type(_, let into) where into?.node?.isTerminal == true: return false
         // Enter on the way does what Enter does.
@@ -360,20 +553,23 @@ extension Agent {
             // Writing over a longer text loses it.
             if step.kind == .type, into?.role == "AXTextArea", let old = into?.node?.value, !old.isEmpty,
                 old.count >= Roles.maxValue || !step.text.hasPrefix(old) { return true }
-            return needsConfirmation(task: "", label: into?.label ?? "") || step.submit && answersDialog("return", field)
+            return needsConfirmation(task: "", label: into?.label ?? "")
+                // In a field of one line, a line break is Enter.
+                || (step.submit || into?.role == "AXTextField" && step.text.contains(where: \.isNewline)) && answersDialog("return", field)
         case .press(let combo):
             // Outside a text these delete what is selected: files, mails.
             let inText = screen.focused.map { isTextField($0.role) } ?? false
             if ["del", "delete"].contains(combo.key), !inText { return true }
             if ["space", "return"].contains(combo.key), let focused = screen.focused, !inText,
-                needsConfirmation(task: "", label: focused.label) || isHighRisk(focused)
-                    || Self.alsoRisky.contains(where: { containsPhrase(haystack: focused.label, needle: $0) }) { return true }
+                needsConfirmation(task: "", label: focused.label) || isHighRisk(focused) || focused.node?.isNameless == true
+                    || Self.isAlsoRisky(focused.label) { return true }
             return needsConfirmationAction(
                 task: "", action: action, frontAppName: screen.appNames, focused: screen.focusedField,
                 displays: [], dialog: dialog
             )
-        // Nothing but the model's eyes says what is at a point.
-        case .clickPoint: return true
+        // What it takes the thing for decides, as with a button's name.
+        case .clickPoint(let x, let y, let target):
+            return isRiskyStep(.click(element: Element(id: "", role: "AXButton", label: target, x: 0, y: 0, width: 0, height: 0, enabled: true), x: x, y: y), step, goal: goal, on: screen)
         default: return false
         }
     }

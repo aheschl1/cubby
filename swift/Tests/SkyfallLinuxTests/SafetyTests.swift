@@ -14,6 +14,8 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     var tree: [JSONValue]
     var window = (id: 1, pid: 999_999, app: "org.example.Shop.desktop", title: "Shop")
     var hasWindow = true
+    /// Whether the tool server can see windows at all.
+    var backend = "gnome-shell-extension"
     var others: [(id: Int, pid: Int, app: String)] = []
     /// What the shell shows, or the error of a screen that was not read whole.
     var dialogs: () throws -> [String] = { [] }
@@ -41,20 +43,30 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     }
 
     var focused: [String] = []
+    var takesFocus = true
+    /// The screen as the pointer counts it, when a screenshot says so.
+    var screenSize: (Int, Int)?
     var ends: [String] = []
     func moveToEnd(_ ref: String) throws { ends.append(ref) }
     var spots: [Spot?] = []
     func center(_ ref: String) throws -> Spot? { spots.isEmpty ? Spot(x: 5, y: 5) : spots.removeFirst() }
-    func focus(_ ref: String) throws -> Bool { focused.append(ref); return tree.contains { $0.get("object_ref")?.stringValue == ref } }
+    func focus(_ ref: String) throws -> Bool { focused.append(ref); return takesFocus && tree.contains { $0.get("object_ref")?.stringValue == ref } }
 
     func call(_ tool: String, _ arguments: [(String, JSONValue)]) throws -> JSONValue {
         calls.append((tool, .object(arguments)))
         switch tool {
+        case "screenshot":
+            // One white pixel.
+            let file = JSONValue.object(arguments).get("screenshot_file_path")?.stringValue ?? ""
+            try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mP4DwABAQEAG7buVgAAAABJRU5ErkJggg==")!
+                .write(to: URL(fileURLWithPath: file))
+            if let screenSize { return .object([("coordinate_width", .int(screenSize.0)), ("coordinate_height", .int(screenSize.1))]) }
+            return reply
         case "focused_window" where !hasWindow: return .object([("focused_window", .null)])
         case "focused_window":
             return .object([("focused_window", json(window.id, window.pid, window.app, window.title))])
         case "list_windows":
-            return .object([("windows", .array(
+            return .object([("backend", .string(backend)), ("windows", .array(
                 [json(window.id, window.pid, window.app, window.title)] + others.map { json($0.id, $0.pid, $0.app, "") }
             ))])
         default:
@@ -108,7 +120,12 @@ final class PickingModel: Model {
     func decideShuffled(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         try pick(elements, shuffledP ?? p)
     }
-    func ground(image: URL, target: String) throws -> GroundPoint { throw SkyfallError("unused") }
+    /// Where it sees anything it is asked for.
+    var point: GroundPoint?
+    func ground(image: URL, target: String) throws -> GroundPoint {
+        guard let point else { throw SkyfallError("unused") }
+        return point
+    }
     func route(_ task: String) throws -> RouteDecision { throw SkyfallError("unused") }
     func generate(_ prompt: String, maxTokens: Int) throws -> String { "none" }
     func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String { "none" }
@@ -119,7 +136,8 @@ final class PickingModel: Model {
 
 /// Collects the questions asked of the person.
 final class Person {
-    var asked: [String] = []
+    var asked: [String] = [] { didSet { onAsk() } }
+    var onAsk: () -> Void = {}
     var answer = false
 }
 

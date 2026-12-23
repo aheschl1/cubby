@@ -1,0 +1,46 @@
+import Foundation
+
+/// The names a run has come across. A model that kept only half of a name in
+/// its notes may well make up the other half, and sound sure of it.
+struct Names {
+    /// "Ada" -> "Lovelace", "Palmer": what followed it.
+    private var after: [String: Set<String>] = [:]
+    private var lowercase: Set<Substring> = []
+
+    /// Runs of words that follow each other with nothing but a space between.
+    private static func pairs(_ text: String) -> [(first: String, second: String)] {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        return zip(words, words.dropFirst()).compactMap { first, second in
+            // A comma or a stop after the first ends the name, and so does a sign before the second.
+            guard first.last?.isLetter == true, second.first?.isUppercase == true else { return nil }
+            let first = first.drop { !$0.isLetter }, second = second.prefix { $0.isLetter || "-'’".contains($0) }
+            guard first.first?.isUppercase == true, first.count > 1, second.count > 1 else { return nil }
+            return (String(first), String(second))
+        }
+    }
+
+    mutating func learn(_ text: String) {
+        for pair in Self.pairs(text) { after[pair.first, default: []].insert(pair.second) }
+        for word in text.split(whereSeparator: { !$0.isLetter }) where word.first?.isLowercase == true { lowercase.insert(word) }
+    }
+
+    mutating func learn(_ screen: Screen) {
+        learn(screen.title)
+        for element in screen.elements {
+            learn(element.node?.fullText ?? element.label)
+            if let value = element.node?.value { learn(value) }
+        }
+    }
+
+    /// The first name in `text` that was seen only with another second half,
+    /// and what was seen.
+    func mixedUp(in text: String) -> (said: String, seen: [String])? {
+        for pair in Self.pairs(text) {
+            // "The" or "New" goes with anything.
+            guard let known = after[pair.first], !known.contains(pair.second), known.count <= 5,
+                !lowercase.contains(Substring(pair.first.lowercased())) else { continue }
+            return ("\(pair.first) \(pair.second)", known.sorted().map { "\(pair.first) \($0)" })
+        }
+        return nil
+    }
+}

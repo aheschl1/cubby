@@ -1,0 +1,7 @@
+{
+  "uuid": "skyfall-popup@skyfall",
+  "name": "Skyfall questions",
+  "description": "Asks before Skyfall does something risky, at the top of the screen.",
+  "shell-version": ["50"],
+  "version": 1
+}

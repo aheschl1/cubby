@@ -1,0 +1,35 @@
+/* The pill's colours. Sizes in pt and em, so that they follow "Large Text". */
+.skyfall-popup {
+  width: 36.9em; /* with padding and border 560px, as wide as the pill */
+  max-width: 36.9em;
+  padding: 1.15em 1.5em 1.3em;
+  spacing: 0.75em;
+  border-radius: 24px;
+  border: 1px solid #5a6072;
+  background-color: #14171e;
+  color: #f6f7fa;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  font-size: 10.5pt;
+}
+.skyfall-popup-who { color: #a99cff; font-size: 0.9em; font-weight: 600; }
+.skyfall-popup-question { font-size: 1.3em; font-weight: 700; }
+.skyfall-popup-scroll { max-height: 17em; }
+.skyfall-popup-details { spacing: 0.5em; }
+.skyfall-popup-detail { color: #c9ccd6; }
+.skyfall-popup-entry {
+  padding: 0.7em 0.9em;
+  border-radius: 12px;
+  border: 1px solid #7d8498;
+  background-color: #0b0d12;
+  color: #f6f7fa;
+  caret-color: #f6f7fa;
+}
+.skyfall-popup-entry:focus { border: 2px solid #9b8cff; }
+.skyfall-popup-buttons { spacing: 0.85em; margin-top: 0.35em; }
+.skyfall-popup-button { padding: 0.85em 0.6em; border-radius: 14px; font-weight: 700; }
+.skyfall-popup-button-content { spacing: 0.8em; }
+.skyfall-popup-keys { font-size: 0.85em; font-weight: 400; }
+.skyfall-popup-button.no { background-color: #343946; color: #f6f7fa; }
+.skyfall-popup-button.no:hover { background-color: #454b5b; }
+.skyfall-popup-button.yes { background-color: #9b8cff; color: #14171e; }
+.skyfall-popup-button.yes:hover { background-color: #b3a8ff; }

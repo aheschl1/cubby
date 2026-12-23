@@ -24,6 +24,8 @@ public struct Reading {
 public struct Spot: Sendable {
     var x: Int, y: Int
     var scroll: String?
+    /// How large the app says its window is. Some count the shadow around it.
+    var frame: (width: Int, height: Int)?
 }
 
 public protocol TreeReader: AnyObject, Sendable {
@@ -56,7 +58,8 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
     public func center(_ ref: String) throws -> Spot? {
         let reply = try ask([("center", .string(ref))]), point = reply.get("center")
         guard let x = point?[0]?.intValue, let y = point?[1]?.intValue else { return nil }
-        return Spot(x: x, y: y, scroll: reply.get("scroll")?.stringValue)
+        let frame = reply.get("frame")?.arrayValue?.compactMap(\.intValue) ?? []
+        return Spot(x: x, y: y, scroll: reply.get("scroll")?.stringValue, frame: frame.count == 2 ? (frame[0], frame[1]) : nil)
     }
 
     public func focus(_ ref: String) throws -> Bool {
@@ -112,43 +115,95 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
             bits = reply[0][0] | reply[0][1] << 32 if reply else 0
             return [name for bit, name in BITS.items() if bits >> bit & 1]
 
-        def walk(roots, budget=6000, unseen=3000):
+        def walk(roots, budget=6000, unseen=3000, large=800):
             """The showing nodes below `roots`, breadth first, then put in reading order. Of a web page also
             what is scrolled away, as long as there are not too many: a page may even call a list hidden
-            whose items show."""
+            whose items show. Of a large page only what is within a window's height of the view."""
             level = [(root, None) for root in roots]
             nodes = []
             while level:
                 asked = [t for t, _ in level]
                 n = len(asked)
-                replies = batch([accessible(t, m) for m in ("GetState", "GetRoleName", "GetChildren", "GetInterfaces")
+                replies = batch([accessible(t, m) for m in ("GetState", "GetRoleName", "GetChildren")
                                  for t in asked] + [prop(t, "Accessible", "Name") for t in asked])
-                below = []
+                below, hidden = [], []
                 for i, (target, parent) in enumerate(level):
-                    state, role, kids, faces, name = (replies[i + k * n] for k in range(5))
+                    state, role, kids, name = (replies[i + k * n] for k in range(4))
                     shown = states(state)
                     page = parent is not None and (parent["page"] or parent["role"] == "document web")
                     if not role or (parent is not None and "showing" not in shown
                                     and not (page and "visible" in shown and len(nodes) < unseen)):
                         continue
                     node = {"target": target, "parent": parent, "states": shown, "role": role[0],
-                            "name": name[0] if name else "", "faces": faces[0] if faces else [], "kids": [], "page": page}
+                            "name": name[0] if name else "", "kids": [], "page": page}
                     if parent is not None:
                         parent["kids"].append(node)
                     nodes.append(node)
+                    if page and "showing" not in shown and kids and kids[0]: hidden.append(node)
                     below += [(kid, node) for kid in (kids[0] if kids else []) if kid[1] != "/org/a11y/atspi/null"]
+                if len(nodes) + len(below) > large and hidden:
+                    places = batch([(n["target"], SPI + "Component", "GetExtents", GLib.Variant("(u)", (1,)))
+                                    for n in [nodes[0]] + hidden])
+                    height = places[0][0][3] if places[0] else 0
+                    # Without a size it says nothing about where its items are.
+                    far = {id(n) for n, place in zip(hidden, places[1:]) if height > 0 and place and place[0][3] > 0
+                           and not -height < place[0][1] + place[0][3] <= place[0][3] + 2 * height}
+                    if far:
+                        nodes[0]["cut"] = True
+                        below = [(kid, node) for kid, node in below if id(node) not in far]
                 if len(nodes) + len(below) > budget:
                     raise RuntimeError("this window has more controls than I can check")
                 level = below
             return nodes
 
+        # Roles that are clicked: only their actions count.
+        CLICKED = set("\#(Roles.clicked.joined(separator: ","))".split(","))
+        # Nothing but text, and that is their name.
+        PLAIN = {"static", "label"}
+        # What an object can do hardly changes while it keeps its role, name and states, and asking is
+        # most of the work: for a few seconds the last answer will do.
+        KEEP = 15
+        known = {}
+
+        def abilities(nodes):
+            """The interfaces, actions and description of each node, as far as they are of use."""
+            now = time.monotonic()
+            for key in [k for k, (at, _, _) in known.items() if now - at > KEEP]: del known[key]
+            asked = []
+            for node in nodes:
+                kept = known.get(node["target"])
+                if node["role"] in PLAIN and node["name"]:
+                    node["faces"] = (SPI + "Component",)
+                elif kept and kept[1] == (node["role"], node["name"], node["states"]):
+                    node.update(kept[2])
+                else:
+                    asked.append(node)
+            for node, faces in zip(asked, batch([accessible(n["target"], "GetInterfaces") for n in asked])):
+                node["faces"] = faces[0] if faces else []
+            # It only stands in for a name.
+            blank = [n for n in asked if not n["name"]]
+            for node, said in zip(blank, batch([prop(n["target"], "Accessible", "Description") for n in blank])):
+                node["description"] = said[0] if said else ""
+            acting = [n for n in asked if n["role"] in CLICKED and SPI + "Action" in n["faces"]]
+            counts = batch([prop(n["target"], "Action", "NActions") for n in acting])
+            # One by one: GetActions, for all at once, gets rubbish from Firefox and crashes Electron apps
+            # that bring an older library, such as the Discord snap.
+            each = [(node, i) for node, count in zip(acting, counts) for i in range(min(count[0] if count else 0, 8))]
+            names = batch([(node["target"], SPI + "Action", "GetName", GLib.Variant("(i)", (i,))) for node, i in each])
+            for (node, _), name in zip(each, names):
+                node.setdefault("actions", []).append(name[0] if name else "")
+            for node in asked:
+                # No answer is nothing to remember.
+                if node["faces"]:
+                    known[node["target"]] = (now, (node["role"], node["name"], node["states"]),
+                                             {k: node[k] for k in ("faces", "description", "actions") if k in node})
+
         def details(nodes):
+            abilities(nodes)
             calls, where = [], []
             for node in nodes:
                 target, faces = node["target"], node["faces"]
                 def add(key, call): calls.append(call); where.append((node, key))
-                add("description", prop(target, "Accessible", "Description"))
-                if SPI + "Action" in faces: add("actions", (target, SPI + "Action", "GetActions", None))
                 if SPI + "Component" in faces:
                     add("bounds", (target, SPI + "Component", "GetExtents", GLib.Variant("(u)", (1,))))
                 if SPI + "Text" in faces and node["role"] != "password text":
@@ -158,12 +213,6 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                         add(key, prop(target, "Value", name))
             for (node, key), reply in zip(where, batch(calls)):
                 node[key] = reply[0] if reply else None
-            # Firefox answers GetActions with rubbish, but names each one when asked.
-            asked = [(node, i) for node in nodes for i, action in enumerate(node.get("actions") or [])
-                     if action[0].strip(";") == ""]
-            names = batch([(node["target"], SPI + "Action", "GetName", GLib.Variant("(i)", (i,))) for node, i in asked])
-            for (node, i), name in zip(asked, names):
-                node["actions"][i] = name or ("",)
 
             # A control without a name may be labelled by another object.
             nameless = [n for n in nodes if not n["name"] and "focusable" in n["states"]]
@@ -231,12 +280,14 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 if node["parent"] is not None: item["parent_index"] = index[id(node["parent"])]
                 for key in ("name", "description"):
                     if node.get(key): item[key] = node[key]
-                if node.get("actions"): item["actions"] = [action[0] for action in node["actions"]]
+                if node.get("actions"): item["actions"] = node["actions"]
                 if node.get("bounds"): item["bounds"] = dict(zip(("x", "y", "width", "height"), node["bounds"]))
                 if node.get("text"): item["text"] = {
                     # The end of a terminal is what counts.
                     "content": node["text"].rstrip()[-4000:] if node["role"] == "terminal" else node["text"][:2000]}
+                if node.get("cut"): item["cut"] = True
                 if node.get("selected"): item["selected"] = node["selected"]
+                if "editable" in node["states"] and SPI + "EditableText" not in node["faces"]: item["keys_only"] = True
                 for key in ("value", "min", "max"):
                     if node.get(key) is not None: item[key] = node[key]
                 tree.append(item)
@@ -254,16 +305,41 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 raise RuntimeError("I can't tell whether a password or permission prompt is open")
             return found + [n["role"] for n in nodes if n["role"] in ("dialog", "alert", "password text")]
 
-        def center(target):
-            """The middle of what shows of a control, in its window. When it is scrolled away: the
-            middle of the pane it is in, and which way to scroll that."""
-            area = None
+        def upwards(target):
+            """The place and role of a control and of all it is in, up to its window."""
             for _ in range(64):
                 extents, parent, role = batch([
                     (target, SPI + "Component", "GetExtents", GLib.Variant("(u)", (1,))),
                     prop(target, "Accessible", "Parent"), accessible(target, "GetRoleName")])
-                if extents and extents[0][2] > 0 and extents[0][3] > 0:
-                    x, y, w, h = extents[0]
+                role = role[0] if role else ""
+                last = not parent or parent[0][1] == "/org/a11y/atspi/null"
+                yield extents[0] if extents else (0, 0, 0, 0), role, last
+                if last: break
+                target = parent[0]
+
+        def corner(target):
+            """The window of a control, in the numbers its app counts in: some count the shadow around
+            it as well."""
+            window = (0, 0, 0, 0)
+            for place, role, last in upwards(target):
+                if role == "application" or last: break
+                window = place if place[2] > 0 else (0, 0, 0, 0)
+            return window
+
+        def center(target):
+            place = middle(target)
+            if place["center"]:
+                x, y, w, h = corner(target)
+                if w > 0: place["frame"] = [w, h]
+                place["center"] = [place["center"][0] - x, place["center"][1] - y]
+            return place
+
+        def middle(target):
+            """The middle of what shows of a control, in its window. When it is scrolled away: the
+            middle of the pane it is in, and which way to scroll that."""
+            area = None
+            for (x, y, w, h), role, _ in upwards(target):
+                if w > 0 and h > 0:
                     new = (x, y, x + w, y + h)
                     seen = new if area is None else (max(area[0], new[0]), max(area[1], new[1]),
                                                      min(area[2], new[2]), min(area[3], new[3]))
@@ -272,9 +348,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                                "left" if area[0] < new[0] else "right")
                         return {"center": [(new[0] + new[2]) // 2, (new[1] + new[3]) // 2], "scroll": way}
                     area = seen
-                if not parent or parent[0][1] == "/org/a11y/atspi/null" or (role and role[0] in ("frame", "window", "dialog")):
-                    break
-                target = parent[0]
+                if role in ("frame", "window", "dialog"): break
             return {"center": area and [(area[0] + area[2]) // 2, (area[1] + area[3]) // 2]}
 
         def scales():
@@ -282,19 +356,21 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                                       "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None, None, 0, 1000, None)
             return [monitor[2] for monitor in state.unpack()[2]]
 
+        def target_of(ref):
+            name, _, path = ref.partition("/")
+            return name, "/" + path
+
         for line in sys.stdin:
             request = json.loads(line)
             missed.clear()
             try:
                 if "center" in request:
-                    name, _, path = request["center"].partition("/")
                     if any(scale != 1 for scale in scales()):
                         raise RuntimeError("on a scaled display I can't tell where a control is")
-                    print(json.dumps(center((name, "/" + path))))
+                    print(json.dumps(center(target_of(request["center"]))))
                     continue
                 if "end" in request:
-                    name, _, path = request["end"].partition("/")
-                    target = (name, "/" + path)
+                    target = target_of(request["end"])
                     count = batch([prop(target, "Text", "CharacterCount")])[0][0]
                     batch([(target, SPI + "Text", "SetCaretOffset", GLib.Variant("(i)", (count,)))])
                     if batch([prop(target, "Text", "CaretOffset")])[0][0] != count:
@@ -302,8 +378,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                     print(json.dumps({"end": count}))
                     continue
                 if "focus" in request:
-                    name, _, path = request["focus"].partition("/")
-                    target = (name, "/" + path)
+                    target = target_of(request["focus"])
                     batch([(target, SPI + "Component", "GrabFocus", None)])
                     for _ in range(10):
                         if "focused" in states(batch([accessible(target, "GetState")])[0]): break

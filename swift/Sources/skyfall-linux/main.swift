@@ -3,7 +3,7 @@ import SkyfallCore
 import SkyfallLinux
 
 let usage = """
-    Usage: skyfall-linux [--live] [--max-steps N] [--think N] [--keyboard] [--no-terminal] [--check-all] [--see never|needed|always] [--rules] "request"
+    Usage: skyfall-linux [--live] [--max-steps N] [--think N] [--keyboard] [--no-terminal] [--check-all] [--careful] [--see never|needed|always] [--rules] "request"
            skyfall-linux stop     end a running request now
            skyfall-linux screen   print what the front window offers
 
@@ -25,7 +25,56 @@ func say(_ text: String, terminator: String = "\n") {
     FileHandle.standardOutput.write(Data((text + terminator).utf8))
 }
 
-let lockPath = "\(ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"] ?? "/tmp")/skyfall-linux.pid"
+/// Run a program that asks the person, since the terminal may be far behind.
+/// What it said, or nil when there is no such program.
+func helper(_ desktop: LinuxDesktop, _ command: [String], input: String = "", isWindow: Bool) -> (agreed: Bool, text: String)? {
+    let process = Process(), output = Pipe(), question = Pipe()
+    // It goes away with this program, also on an emergency stop.
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/setpriv")
+    process.arguments = ["--pdeathsig", "TERM"] + command
+    (process.standardOutput, process.standardError, process.standardInput) = (output, FileHandle.nullDevice, question)
+    guard desktop.isStartedHere, FileManager.default.isExecutableFile(atPath: command[0]), (try? process.run()) != nil else { return nil }
+    try? question.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+    try? question.fileHandleForWriting.close()
+    if isWindow { desktop.raiseWindow(of: process.processIdentifier) }
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    return (process.terminationStatus == 0, text.trimmingCharacters(in: .newlines))
+}
+
+/// A plain window with the question.
+func dialog(_ desktop: LinuxDesktop, _ arguments: [String]) -> (agreed: Bool, text: String)? {
+    helper(desktop, ["/usr/bin/zenity", "--title=Skyfall", "--width=460"] + arguments, isWindow: true)
+}
+
+/// The question at the top of the screen, drawn by our GNOME extension. The
+/// first line is the question, the others say more. nil when the extension is
+/// not there or the question was taken away, which is never a yes.
+func popup(_ desktop: LinuxDesktop, _ question: String, wantsText: Bool = false) -> (agreed: Bool, text: String)? {
+    let lines = question.components(separatedBy: "\n")
+    let input = JSON.stringify(.array([.string(lines[0]), .array(lines.dropFirst().map { .string($0) }), .bool(wantsText)]))
+    guard let reply = helper(desktop, ["/usr/bin/python3", "-I", "-c", popupProgram], input: input, isWindow: false), reply.agreed,
+        let answer = JSON.parseOptional(reply.text), let agreed = answer[0]?.boolValue, let text = answer[1]?.stringValue
+    else { return nil }
+    return (agreed, text)
+}
+
+let popupProgram = """
+    import json, sys
+    from gi.repository import Gio, GLib
+    question, details, wants_text = json.load(sys.stdin)
+    try:
+        reply = Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            "org.gnome.Shell", "/org/skyfall/Popup", "org.skyfall.Popup", "Ask",
+            GLib.Variant("(sasb)", (question, details, wants_text)), GLib.VariantType("(bs)"),
+            Gio.DBusCallFlags.NO_AUTO_START, GLib.MAXINT32, None)
+    except GLib.Error:
+        sys.exit(3)
+    print(json.dumps(reply.unpack()))
+    """
+
+let environment = ProcessInfo.processInfo.environment
+let lockPath = "\(environment["XDG_RUNTIME_DIR"] ?? "/tmp")/skyfall-linux.pid"
 var arguments = Array(CommandLine.arguments.dropFirst())
 
 /// The running instance holds a lock on this file, so a stale number in it is
@@ -55,6 +104,7 @@ do {
         case "--keyboard": options.keyboard = true
         case "--rules": rules = true
         case "--no-terminal": options.terminal = false
+        case "--careful": options.careful = true
         case "--check-all": options.checksEveryClick = true
         case "--see":
             guard let sight = arguments.first.flatMap(AgentOptions.Sight.init) else { fail(usage) }
@@ -74,22 +124,26 @@ do {
         }
     }
     guard !goal.isEmpty else { fail(usage) }
-    if options.live { try requireLiveHost(allowed: ProcessInfo.processInfo.environment["SKYFALL_LIVE_HOST"]) }
+    if options.live { try requireLiveHost(allowed: environment["SKYFALL_LIVE_HOST"]) }
 
     let lock = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
     guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { fail("Another request is running.") }
     ftruncate(lock, 0)
     _ = "\(getpid())".withCString { write(lock, $0, strlen($0)) }
 
-    let tools = try MCPClient(
-        command: ProcessInfo.processInfo.environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux"
-    )
+    let tools = try MCPClient(command: environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux")
     installEmergencyStop()
     defer { tools.close() }
     let reader = try ScreenReader()
     defer { reader.close() }
     let desktop = LinuxDesktop(tools: tools, reader: reader, keyboard: options.keyboard)
     Desktops.current = desktop
+    // Before anything slow, while the terminal is still in front.
+    if isatty(0) == 1 {
+        desktop.findOwnWindow(
+            ancestors: DesktopEntries.ancestors(),
+            hidden: (environment["TMUX"] ?? environment["STY"]) != nil && environment["SSH_CONNECTION"] == nil)
+    }
     if goal == ["screen"] {
         let screen = try desktop.read()
         say("\(screen.appName): \(screen.title)")
@@ -101,7 +155,6 @@ do {
     _ = try model.ensureReady()
     // Another server may plan: SKYFALL_PLANNER_ENDPOINT, under the same rules
     // about hosts. Picks and points stay with the first one.
-    let environment = ProcessInfo.processInfo.environment
     let planner: (any PlannerModel)? = try environment["SKYFALL_PLANNER_ENDPOINT"].map {
         try OpenAIModel(endpoint: $0, profile: .qwen, modelId: environment["SKYFALL_PLANNER_MODEL"],
             apiKey: environment["SKYFALL_PLANNER_API_KEY"], timeout: 120)
@@ -111,7 +164,18 @@ do {
         confirm: { step in
             // Only a person at a terminal can agree.
             guard isatty(0) == 1 else { return false }
-            say("About to \(step). Type yes to go on: ", terminator: "")
+            // The word rules only name the step.
+            let question = step.first?.isLowercase == true ? "May I \(step)?" : step
+            if let reply = popup(desktop, question) ?? dialog(desktop, [
+                "--question", "--no-markup", "--default-cancel", "--ok-label=Yes, do it", "--cancel-label=No, stop", "--text=\(question)",
+            ]) {
+                say("Asked: \(question) \(reply.agreed ? "yes" : "no")")
+                return reply.agreed
+            }
+            desktop.raiseOwnWindow()
+            // What was typed before the question does not answer it.
+            tcflush(0, TCIFLUSH)
+            say("\(question)\nType yes to go on: ", terminator: "")
             return readLine()?.lowercased() == "yes"
         },
         log: { say($0) }
@@ -121,6 +185,14 @@ do {
     if let planner, !rules {
         outcome = agent.run(request, planner: planner, answer: { question in
             guard isatty(0) == 1 else { return nil }
+            // This one shows markup, which a "<" would break.
+            let shown = question.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            if let reply = popup(desktop, question, wantsText: true) ?? dialog(desktop, ["--entry", "--text=\(shown)"]) {
+                say("\(question)\n> \(reply.text)")
+                return reply.agreed ? reply.text : nil
+            }
+            desktop.raiseOwnWindow()
+            tcflush(0, TCIFLUSH)
             say("\(question)\n> ", terminator: "")
             return readLine()
         })

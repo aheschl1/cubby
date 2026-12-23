@@ -19,7 +19,7 @@ public protocol PlannerModel: AnyObject {
 
 extension OpenAIModel: PlannerModel {
     public func plan(system: String, past: [Turn], user: String, image: URL?, schema: JSONValue, thinking: Int) throws -> Turn {
-        try complete(system: system, past: past, user: user, image: image, schema: schema, maxTokens: 700, thinking: thinking)
+        try complete(system: system, past: past, user: user, image: image, schema: schema, maxTokens: 1200, thinking: thinking)
     }
 }
 
@@ -37,20 +37,36 @@ struct Proposal: Equatable {
     var submit = false
     var note = ""
     var thought = ""
+    /// Steps that need no look at the screen in between.
+    var then: [Proposal] = []
+
+    /// What may be decided ahead, on the screen as it is.
+    static let chained: Set<Kind> = [.click, .doubleClick, .rightClick, .type, .add, .press]
+    static let maxThen = 15
 
     static func schema(sees: Bool) -> JSONValue {
         func type(_ name: String, atMost: Int? = nil) -> JSONValue {
             .object([("type", .string(name))] + (atMost.map { [("maxLength", .int($0))] } ?? []))
         }
-        let fields: [(String, JSONValue)] = [
+        func object(_ fields: [(String, JSONValue)]) -> JSONValue {
+            .object([
+                ("type", .string("object")), ("properties", .object(fields)),
+                ("required", .array(fields.map { .string($0.0) })), ("additionalProperties", .bool(false)),
+            ])
+        }
+        func action(_ kinds: [Kind]) -> (String, JSONValue) {
+            ("action", .object([("type", .string("string")), ("enum", .array(kinds.map { .string($0.rawValue) }))]))
+        }
+        let details = [("id", type("integer")), ("target", type("string", atMost: 200)), ("text", type("string")), ("submit", type("boolean"))]
+        return object([
             // Limits, so that a long thought never cuts off the step itself.
-            ("thought", type("string", atMost: 400)), ("note", type("string", atMost: 500)),
-            ("action", .object([("type", .string("string")), ("enum", .array(Kind.allCases.filter { sees || $0 != .see }.map { .string($0.rawValue) }))])),
-            ("id", type("integer")), ("target", type("string", atMost: 200)), ("text", type("string")), ("submit", type("boolean")),
-        ]
-        return .object([
-            ("type", .string("object")), ("properties", .object(fields)),
-            ("required", .array(fields.map { .string($0.0) })), ("additionalProperties", .bool(false)),
+            ("thought", type("string", atMost: 400)), ("note", type("string", atMost: 1000)),
+            action(Kind.allCases.filter { sees || $0 != .see }),
+        ] + details + [
+            ("then", .object([
+                ("type", .string("array")), ("maxItems", .int(maxThen)),
+                ("items", object([action(Kind.allCases.filter(chained.contains))] + details)),
+            ])),
         ])
     }
 
@@ -60,15 +76,25 @@ struct Proposal: Equatable {
 
     init(json text: String) throws {
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
-            let json = JSON.parseOptional(String(text[start...end])),
-            let kind = json.get("action")?.stringValue.flatMap(Kind.init)
+            let json = JSON.parseOptional(String(text[start...end])), let step = Proposal(json)
         else { throw SkyfallError("the planner's reply is not a step: \(text.prefix(200))") }
+        self = step
+    }
+
+    private init?(_ json: JSONValue) {
+        guard let kind = json.get("action")?.stringValue.flatMap(Kind.init) else { return nil }
         self.init(
             kind: kind, id: json.get("id")?.intValue, target: json.get("target")?.stringValue ?? "",
             text: json.get("text")?.stringValue ?? "", submit: json.get("submit")?.boolValue ?? false,
             note: json.get("note")?.stringValue ?? ""
         )
         thought = json.get("thought")?.stringValue ?? ""
+        guard Self.chained.contains(kind) else { return }
+        for item in (json.get("then")?.arrayValue ?? []).prefix(Self.maxThen) {
+            // Those after one that makes no sense may build on it.
+            guard let next = Proposal(item), Self.chained.contains(next.kind) else { break }
+            then.append(next)
+        }
     }
 }
 
@@ -88,10 +114,10 @@ enum PlannerPrompt {
     private static let rules = """
         You operate a Linux desktop for a person, one step at a time. You see the front window as it is now as a list; \
         the lists of earlier steps are gone. Reply with \
-        one JSON object: the single next step toward the goal.
+        one JSON object: the next step toward the goal, and the ones after it that you can already decide.
 
         "thought": what the screen shows and what is still missing, in under 30 words.
-        "note": every fact on this screen that the goal needs later, complete and exact, and which parts of \
+        "note": every fact on this screen that the goal needs later, complete and exact, names in full, and which parts of \
         the goal are finished, or "". The next step may replace this screen; only your notes stay.
         "action": one of
           click   the control with this "id". "target" is its label and kind, plus the row it \
@@ -109,12 +135,20 @@ enum PlannerPrompt {
         it says that more is not listed, or in other apps.
           open    the installed app named in "text", or switch to it when it is open.
           look    click something that is visible but not in the list. "target" describes it. Last resort.
-          wait    the screen is still loading.
+          wait    the screen is still loading, or an app is still starting. Some show a small window first and close it again.
           ask     the question in "text" for the person, when only they can decide.
           done    the goal is reached and the screen or your notes prove it. "text" answers or sums up.
+        "then": the steps right after it, in order, each with its own action, id, target, text and submit; [] if none. Only \
+        click, double_click, right_click, type, add and press.
         Use id -1, "" and false for what a step does not need.
 
         Rules:
+        - Be quick: every reply costs seconds, a step in "then" almost nothing. Put all steps that this list already lets you \
+        decide into one reply, such as filling in every field of a form, or a row of buttons. They run without a look in \
+        between and stop at the first that no longer fits. Not for what you have yet to see: what a menu, a dialog or \
+        another page will offer.
+        - Prefer keys to clicks: one "type" for whatever takes its input from the keyboard, with id -1 when it is no listed \
+        field, instead of clicking its buttons one by one, and a shortcut you are sure of instead of a way through menus.
         - Work through every part of the goal, in order. Not done until all parts are.
         - Look at the results of your last steps. If one had no effect, try another way, never the same again.
         - NOT DONE and FAILED steps tell you why. FAILED may still have happened: check the screen, then go another way.
@@ -136,46 +170,106 @@ enum PlannerPrompt {
         "AXSlider": "slider", "AXImage": "image", "AXRow": "row", "AXCell": "item", "AXTextField": "field",
         "AXTextArea": "text area", "AXSecureTextField": "password field",
     ]
-    static let maxLines = 300
+    static let maxLines = 200
+    /// As many as this when they are all in view.
+    static let maxInView = 300
+
+    private struct Line {
+        var text: String, showing: Bool
+        /// The row it is in, for lines that are about a control.
+        var row: String?
+    }
 
     /// The window as the model reads it, in reading order. Ids are positions
-    /// in `screen.elements`.
+    /// in `screen.elements`. Reading takes the model time, so nothing is said
+    /// twice: the row of several controls stands once above them, and a row
+    /// that only holds what is listed anyway is not listed itself.
     static func describe(_ screen: Screen, sees: Bool = false) -> String {
-        var lines: [String] = [], showing: [Bool] = []
+        var lines: [Line] = []
         for (index, element) in screen.elements.enumerated() {
-            let node = element.node, before = lines.count
-            defer { if lines.count > before { showing.append(node?.isShowing != false) } }
+            let node = element.node, showing = node?.isShowing != false
+            func add(_ text: String, row: String? = nil) { lines.append(Line(text: text, showing: showing, row: row)) }
             guard element.enabled else {
-                if element.role == "AXStaticText" || element.role == "AXHeading" {
-                    lines.append("    \(element.role == "AXHeading" ? "# " : "")\(node?.fullText ?? element.label)")
+                // Nothing a person could use either, but a part of the layout.
+                let isLayout = ["AXRow", "AXCell"].contains(element.role) && node?.states.isDisjoint(with: ["sensitive", "enabled"]) == false
+                if isLayout {
+                    if !isRepeated(index, in: screen.elements) { add("    \(element.label)") }
+                } else if element.role == "AXStaticText" || element.role == "AXHeading" {
+                    add("    \(element.role == "AXHeading" ? "# " : "")\(node?.fullText ?? element.label)")
                 } else if element.role == "AXSecureTextField" {
-                    lines.append("    password field \"\(element.label)\" (the person's to fill)")
+                    add("    password field \"\(element.label)\" (the person's to fill)")
                 } else if sees || element.role != "AXImage" {
-                    lines.append("    \(roles[element.role] ?? "control") \"\(element.label)\" (unavailable)")
+                    add("    \(roles[element.role] ?? "control") \"\(element.label)\" (unavailable)")
                 }
                 continue
             }
             var line = "[\(index)] \(roles[element.role] ?? "control") \"\(element.label)\""
-            if let row = node?.row, row != element.label { line += " in \"\(row)\"" }
             if let value = node?.value { line += value.isEmpty ? " (empty)" : " = \"\(value)\"" }
+            // A terminal offers no more than what fits in its window.
+            if node?.isTerminal == true, let rows = node?.value?.split(separator: "\n", omittingEmptySubsequences: false).count, rows >= 15 {
+                line += " (only the last \(rows) lines fit; what came before is gone. For more, write the output to a file and read it in parts)"
+            }
             if let range = node?.range { line += " (from \(range))" }
             if let on = element.on { line += on ? " (on)" : " (off)" }
             if node?.states.contains("selected") == true { line += " (selected)" }
             if node?.states.contains("focused") == true { line += " (focused)" }
-            lines.append(line)
+            add(line, row: node?.row == element.label ? nil : node?.row)
         }
-        return shortened(lines, showing: showing).joined(separator: "\n")
+        return (grouped(shortened(lines)) + (screen.isCut ? ["    ... the page goes on, not listed: scroll to get to the rest"] : []))
+            .joined(separator: "\n")
+    }
+
+    /// Whether what follows, up to the next of its kind, says all its words.
+    private static func isRepeated(_ index: Int, in elements: [Element]) -> Bool {
+        let own = elements[index]
+        var wanted = words(own.label)
+        // It may have been cut within a word.
+        if own.label.count >= labelMaxChars { wanted = wanted.dropLast() }
+        var left = Set(wanted)
+        for element in elements[(index + 1)...].prefix(60) {
+            if left.isEmpty || element.role == own.role { break }
+            if element.role == "AXCell", !element.enabled { continue }
+            left.subtract(words(element.node?.fullText ?? element.label))
+        }
+        return left.isEmpty
+    }
+
+    /// The row of controls that follow each other stands above them.
+    private static func grouped(_ lines: [Line]) -> [String] {
+        var result: [String] = [], index = 0
+        while index < lines.count {
+            guard let row = lines[index].row else { result.append(lines[index].text); index += 1; continue }
+            // Text of that row may stand between them.
+            var last = index, next = index + 1
+            while next < lines.count, lines[next].row == row || lines[next].row == nil && lines[next].text.hasPrefix("    ") && next - last < 4 {
+                if lines[next].row == row { last = next }
+                next += 1
+            }
+            // The row itself may have just been listed, too.
+            if let above = result.lastIndex(of: "    \(row)"), result.count - above <= 3 { result.remove(at: above) }
+            if last == index {
+                result.append("\(lines[index].text) in \"\(row)\"")
+            } else {
+                if result.last?.hasSuffix("] row \"\(row)\"") != true { result.append("  in \"\(row)\":") }
+                result += lines[index...last].map { "    \($0.text)" }
+            }
+            index = last + 1
+        }
+        return result
     }
 
     /// What is in view stays, then what is nearest to it.
-    private static func shortened(_ lines: [String], showing: [Bool]) -> [String] {
-        guard lines.count > maxLines else { return lines }
-        var distance = showing.map { $0 ? 0 : Int.max / 2 }
+    private static func shortened(_ lines: [Line]) -> [Line] {
+        let most = max(maxLines, min(maxInView, lines.count(where: \.showing)))
+        guard lines.count > most else { return lines }
+        var distance = lines.map { $0.showing ? 0 : Int.max / 2 }
         for index in distance.indices.dropFirst() { distance[index] = min(distance[index], distance[index - 1] + 1) }
         for index in distance.indices.dropLast().reversed() { distance[index] = min(distance[index], distance[index + 1] + 1) }
-        let kept = Set(lines.indices.sorted { (distance[$0], $0) < (distance[$1], $1) }.prefix(maxLines))
-        var result: [String] = [], left = 0
-        func gap() { if left > 0 { result.append("    ... \(left) more here, not listed: scroll to get to them"); left = 0 } }
+        let kept = Set(lines.indices.sorted { (distance[$0], $0) < (distance[$1], $1) }.prefix(most))
+        var result: [Line] = [], left = 0
+        func gap() {
+            if left > 0 { result.append(Line(text: "    ... \(left) more here, not listed: scroll to get to them", showing: false)); left = 0 }
+        }
         for (index, line) in lines.enumerated() {
             if kept.contains(index) { gap(); result.append(line) } else { left += 1 }
         }
@@ -197,15 +291,39 @@ enum PlannerPrompt {
         \(notes.isEmpty ? "none" : notes.map { "- \($0)" }.joined(separator: "\n"))
 
         Open windows: \(windows.joined(separator: "; "))
-        Front window: \(screen.appName) - \(screen.title)
+        Front window: \(screen.appName) - \(screen.title)\(screen.isOwn ? own : "")
         \(describe(screen, sees: sees))
         \(picture ? "The picture shows the whole screen as it is now.\n" : "")
-        The single next step toward the goal "\(goal)", as JSON:
+        The next step toward the goal "\(goal)", with all that can follow it unseen in "then", as JSON:
+        """
+    }
+
+    /// The person may well mean what stands there, so it is still shown.
+    private static let own = """
+
+        This is the terminal you were started in, with your own log. It takes no input while you work. Start with "open": the \
+        app you need, or a terminal, which gets you a new window.
+        """
+
+    static let beforeStart = """
+        Before the first step, think the whole goal through: what exactly has to be true at the end, what it needs, what has \
+        to fit together or stay as it is, and what could go wrong. Put that as a short checklist in "note".
+        """
+
+    static func beforeDone(_ summary: String) -> String {
+        """
+        You want to finish with: "\(summary)"
+        Check it first, as somebody who did not do the work. Take the goal part by part: is it met, and what proves it? Your \
+        notes and what you typed prove nothing: compare the result, as it is now, with the source it came from. Is \
+        everything else still as it was? Checking means looking only: never do a finished step again to prove it, since that \
+        sends, books or adds it twice. If any part is not proven, look at the source or the result now, or repair it. \
+        If all is proven, finish with "done".
         """
     }
 
     /// Too little in the list to know the window by.
     static func saysLittle(_ screen: Screen) -> Bool {
+        if screen.isOwn { return false }
         let page = screen.elements.filter { $0.node?.inPage == true }
         return (page.isEmpty ? screen.elements : page).filter { $0.role != "AXImage" && !$0.label.isEmpty }.count < 8
     }

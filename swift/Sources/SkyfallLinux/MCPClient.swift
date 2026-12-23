@@ -15,6 +15,15 @@ public protocol ToolServer: AnyObject, Sendable {
 /// Processes to end when this one is stopped, read by the signal handler.
 nonisolated(unsafe) private var childrenToKill: (pid_t, pid_t) = (0, 0)
 
+/// The last screenshot, which must not outlive a stop.
+nonisolated(unsafe) private var lastPicture: UnsafeMutablePointer<CChar>?
+
+func removeWhenStopped(_ file: URL) {
+    let old = lastPicture
+    lastPicture = strdup(file.path)
+    free(old)
+}
+
 /// Ctrl+C and `skyfall-linux stop` end everything at once, also in the middle
 /// of a call. Only async-signal-safe functions may run here.
 public func installEmergencyStop() {
@@ -22,6 +31,7 @@ public func installEmergencyStop() {
         signal(number) { _ in
             if childrenToKill.0 > 0 { kill(childrenToKill.0, SIGKILL) }
             if childrenToKill.1 > 0 { kill(childrenToKill.1, SIGKILL) }
+            if let lastPicture { unlink(lastPicture) }
             let message = "\nStopped.\n"
             _ = message.withCString { write(2, $0, strlen($0)) }
             _exit(130)

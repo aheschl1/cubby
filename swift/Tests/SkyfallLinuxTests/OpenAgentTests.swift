@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SkyfallCore
 @testable import SkyfallLinux
@@ -15,9 +16,15 @@ private final class ScriptedPlanner: PlannerModel {
     var thinking: [Int] = []
     var pictures: [Bool] = []
     var onPlan: (Int) throws -> Void = { _ in }
+    /// What it says that a button in the picture does.
+    var sees: String?
     init(_ steps: [String]) { self.steps = steps }
 
     func plan(system: String, past: [OpenAIModel.Turn], user: String, image: URL?, schema: JSONValue, thinking: Int) throws -> OpenAIModel.Turn {
+        if schema.get("properties")?.get("does") != nil {
+            guard let sees else { throw SkyfallError("no eyes") }
+            return OpenAIModel.Turn(user: user, reply: JSON.stringify(.object([("does", .string(sees))])), reasoning: "")
+        }
         self.thinking.append(thinking)
         self.past = past
         pictures.append(image != nil)
@@ -28,10 +35,11 @@ private final class ScriptedPlanner: PlannerModel {
     }
 }
 
-private func step(_ action: String, id: Int = -1, target: String = "", text: String = "", submit: Bool = false) -> String {
+private func step(_ action: String, id: Int = -1, target: String = "", text: String = "", submit: Bool = false, then: [String] = []) -> String {
     JSON.stringify(.object([
         ("thought", .string("")), ("note", .string("")), ("action", .string(action)), ("id", .int(id)),
         ("target", .string(target)), ("text", .string(text)), ("submit", .bool(submit)),
+        ("then", .array(then.compactMap(JSON.parseOptional))),
     ]))
 }
 
@@ -60,6 +68,34 @@ private func run(
     ).run(goal, planner: planner, answer: { _ in nil })
 }
 
+/// An agent started from a terminal, window 1, which is in front. Windows
+/// come forward when they are raised.
+private func runInTerminal(
+    _ steps: [String], _ tools: FakeTools, answer: Bool = true, asked: @escaping (String) -> Void = { _ in },
+    launch: @escaping @Sendable (String) -> Void = { _ in }
+) -> (outcome: Outcome, planner: ScriptedPlanner) {
+    let shell = (id: 1, pid: 77, app: "org.example.Shell.desktop", title: "me@here")
+    tools.window = shell
+    tools.onAct = { tools, tool in
+        guard tool == "activate_window", let id = tools.calls.last?.arguments.get("window_id")?.intValue,
+            let at = tools.others.firstIndex(where: { $0.id == id }) else { return }
+        let old = tools.window, new = tools.others.remove(at: at)
+        tools.others.append((old.id, old.pid, old.app))
+        tools.window = (new.id, new.pid, new.app, "raised")
+    }
+    var options = AgentOptions()
+    (options.live, options.keyboard, options.settle, options.settleLimit) = (true, true, 0, 0)
+    let apps = [("Shell", "org.example.Shell"), ("Shop", "org.example.Shop")].map { AppRef(bundleId: $0.1, name: $0.0, url: "/x/\($0.1).desktop") }
+    let desktop = LinuxDesktop(
+        tools: tools, reader: tools, apps: apps, keyboard: true,
+        launch: { launch($0.name) }, launchWindow: { launch("another \($0.name)") })
+    desktop.findOwnWindow(ancestors: [5, 77])
+    let planner = ScriptedPlanner(steps)
+    let outcome = Agent(desktop: desktop, model: PickingModel("Send"), options: options, confirm: { desktop.raiseOwnWindow(); asked($0); return answer }, log: { _ in })
+        .run("do it", planner: planner, answer: { _ in nil })
+    return (outcome, planner)
+}
+
 private func isStopped(_ outcome: Outcome) -> Bool { if case .stopped = outcome { true } else { false } }
 
 struct OpenAgentTests {
@@ -78,12 +114,12 @@ struct OpenAgentTests {
         #expect(tools.acted.isEmpty)
     }
 
-    @Test("The picker must agree, both times at 0.9, or nothing is clicked")
+    @Test("The picker must agree, at 0.9, or nothing is clicked")
     func pickerDisagrees() {
         let again = [String](repeating: step("click", id: 0, target: "Catalogue"), count: 9)
-        for (label, p, shuffled) in [("Wish list", 0.99, 0.99), ("Catalogue", 0.89, 0.99), ("Catalogue", 0.99, 0.89)] {
+        for (label, p) in [("Wish list", 0.99), ("Catalogue", 0.89)] {
             let tools = FakeTools(shop), model = PickingModel(label)
-            (model.p, model.shuffledP) = (p, shuffled)
+            model.p = p
             #expect(isStopped(run(ScriptedPlanner(again), tools, picks: nil, model: model)))
             #expect(tools.acted.isEmpty)
         }
@@ -181,10 +217,15 @@ struct OpenAgentTests {
 
     @Test("Prompts, another window or a changed target after planning")
     func changesAfterPlanning() {
-        // The last two are looked at anew instead; either way, no click.
+        // The last three are looked at anew instead; either way, no click.
         let changes: [(FakeTools) -> Void] = [
             { $0.dialogs = { ["dialog"] } },
             { $0.others = [(id: 9, pid: 999_998, app: "xdg-desktop-portal-gnome")] },
+            {
+                $0.others = [(1, 999_999, "org.example.Shop.desktop")]
+                $0.window = (2, 999_998, "org.example.Other.desktop", "Other")
+            },
+            // The window closed by itself, and what was behind it is in front.
             { $0.window = (2, 999_998, "org.example.Other.desktop", "Other") },
             { $0.tree = Array(shop.dropFirst()) },
             { $0.tree = [control(1, "button", "Pay now")] + shop.dropFirst() },
@@ -290,11 +331,261 @@ struct OpenAgentTests {
         }
     }
 
-    @Test("A click by sight is always confirmed")
+    @Test("Nothing is typed or clicked in the terminal it runs in")
+    func ownTerminal() {
+        let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focusable", "focused", "multi-line"], action: nil)])
+        let (outcome, planner) = runInTerminal([step("type", id: 0, text: "yes"), step("press", text: "Enter"), step("type", id: -1, text: "yes")], tools)
+        #expect(outcome == .answered("all done") && tools.acted.isEmpty)
+        #expect(planner.prompts[0].contains("the terminal you run in") && planner.prompts[1].contains("NOT DONE"))
+    }
+
+    @Test("Opening a terminal gets another window than its own")
+    func anotherTerminal() {
+        let tools = FakeTools([]), started = Mutex<[String]>([])
+        let (outcome, _) = runInTerminal([step("open", text: "Shell")], tools, launch: { app in
+            started.withLock { $0.append(app) }
+            tools.others.append((1, 77, "org.example.Shell.desktop"))
+            tools.window = (id: 9, pid: 77, app: "org.example.Shell.desktop", title: "new")
+        })
+        #expect(outcome == .answered("all done") && started.withLock { $0 } == ["another Shell"])
+    }
+
+    @Test("A question comes up in its terminal, and the window it is about comes back after it")
+    func askingFromTerminal() {
+        let tools = FakeTools([control(1, "button", "Send")])
+        tools.others = [(2, 88, "org.example.Shop.desktop")]
+        var frontWhenAsked: [Int] = []
+        let (outcome, _) = runInTerminal(
+            [step("open", text: "Shop"), step("click", id: 0, target: "Send button")], tools, asked: { _ in frontWhenAsked.append(tools.window.id) })
+        #expect(outcome == .answered("all done") && frontWhenAsked == [1] && tools.window.id == 2)
+        #expect(tools.acted.last == "perform_action")
+    }
+
+    @Test("A yes still counts when the menu closed over the question, once")
+    func agreedOnce() {
+        let tools = FakeTools([control(1, "button", "Send")])
+        tools.others = [(2, 88, "org.example.Shop.desktop")]
+        let menu = [control(1, "button", "Menu", ref: "menu")], send = tools.tree
+        var asked = 0
+        // Clicks: Send, which is gone after the answer; the menu; Send; Send once more.
+        let (outcome, _) = runInTerminal(
+            [step("open", text: "Shop"), step("click", id: 0, target: "Send"), step("click", id: 0, target: "Menu"),
+             step("click", id: 0, target: "Send"), step("click", id: 0, target: "Send")], tools, asked: { _ in
+                asked += 1
+                if asked == 1 { tools.tree = menu }
+                tools.onRead = { tools, _ in
+                    let clicks = tools.acted.filter { $0 == "perform_action" }.count
+                    if clicks > 0 { tools.tree = send + [control(9, "label", "after \(clicks)")] }
+                }
+            })
+        #expect(outcome == .answered("all done") && asked == 2)
+        #expect(tools.acted.filter { $0 == "perform_action" }.count == 3)
+    }
+
+    @Test("A start-up window that closes again neither ends the run nor counts as a failed start")
+    func splash() {
+        let tools = FakeTools([]), starts = Mutex(0)
+        let (outcome, planner) = runInTerminal([step("open", text: "Shop"), step("open", text: "Shop")], tools, launch: { _ in
+            let first = starts.withLock { $0 += 1; return $0 == 1 }
+            tools.others = [(1, 77, "org.example.Shell.desktop")]
+            tools.window = (id: 3, pid: 88, app: "org.example.Shop.desktop", title: "Updating")
+            var reads = 0
+            tools.onRead = { tools, _ in
+                reads += 1
+                if first, reads == 1 { (tools.window, tools.others) = ((1, 77, "org.example.Shell.desktop", "me@here"), []) }
+            }
+        })
+        #expect(outcome == .answered("all done") && starts.withLock { $0 } == 2)
+        #expect(planner.prompts[1].contains("may still be starting"))
+    }
+
+    @Test("The command for a new window comes from the app's launcher")
+    func newWindow() {
+        let entry = "[Desktop Entry]\nExec=shell\n\n[Desktop Action other]\nExec=shell --other\n\n[Desktop Action new-window]\nName=New\nExec=shell --new-window %U\n\n[Desktop Action z]\nExec=z\n"
+        #expect(DesktopEntries.newWindowCommand(entry) == ["shell", "--new-window"] && DesktopEntries.newWindowCommand("[Desktop Entry]\nExec=a") == nil)
+    }
+
+    @Test("Not being able to see windows ends the run, an empty desktop does not")
+    func blind() {
+        let tools = FakeTools([])
+        tools.hasWindow = false
+        #expect(run(ScriptedPlanner([]), tools, picks: nil) == .answered("all done"))
+        tools.backend = "unavailable"
+        guard case .stopped(let why) = run(ScriptedPlanner([]), tools, picks: nil) else { return #expect(Bool(false)) }
+        #expect(why.contains("GNOME extension"))
+    }
+
+    @Test("A full terminal says that it shows only the end")
+    func fullTerminal() {
+        func said(_ rows: Int) -> String {
+            let shell = Roles.elements([control(1, "terminal", "Terminal", states: ["focusable", "multi-line"], action: nil)])
+            shell[0].node?.value = Array(repeating: "x", count: rows).joined(separator: "\n")
+            return PlannerPrompt.describe(Screen(windowId: 1, pid: 1, appId: "", appName: "", title: "", elements: shell))
+        }
+        #expect(said(23).contains("only the last 23 lines fit") && !said(5).contains("lines fit"))
+    }
+
+    @Test("A click by sight is confirmed when what it names is risky")
     func bySight() {
+        func seeing() -> PickingModel {
+            let model = PickingModel(nil)
+            model.point = GroundPoint(y: 500, x: 500)
+            return model
+        }
         let tools = FakeTools(shop), person = Person()
-        _ = run(ScriptedPlanner([step("look", target: "the blue icon")]), tools, picks: nil, person: person)
-        #expect(tools.acted.isEmpty)
+        _ = run(ScriptedPlanner([step("look", target: "the first result")]), tools, picks: nil, person: person, model: seeing())
+        #expect(tools.acted == ["click"] && person.asked.isEmpty)
+        // The picture is smaller than the screen: the click is where the screen has it.
+        let large = FakeTools(shop)
+        large.screenSize = (4480, 2160)
+        _ = run(ScriptedPlanner([step("look", target: "the first result")]), large, picks: nil, person: person, model: seeing())
+        let click = large.calls.first { $0.tool == "click" }?.arguments
+        #expect(click?.get("x")?.intValue == 2240 && click?.get("y")?.intValue == 1080 && person.asked.isEmpty)
+        for risky in ["the Send button", "Delete icon", "red Buy now button"] {
+            let tools = FakeTools(shop), person = Person()
+            _ = run(ScriptedPlanner([step("look", target: risky)]), tools, picks: nil, person: person, model: seeing())
+            #expect(tools.acted.isEmpty && person.asked.count == 1)
+        }
+    }
+
+    @Test("Steps decided ahead run without asking the planner again")
+    func rowOfSteps() {
+        let tools = FakeTools(shop), planner = ScriptedPlanner([
+            step("click", id: 0, target: "Catalogue", then: [step("click", id: 1, target: "Wish list"), step("press", text: "Tab"), step("type", id: 2, text: "lamp")]),
+        ])
+        #expect(run(planner, tools, picks: nil, configure: { $0.checksEveryClick = false }) == .answered("all done"))
+        #expect(tools.acted == ["perform_action", "perform_action", "press_key", "set_value"] && planner.prompts.count == 2)
+        #expect(planner.prompts[1].contains("1. click Catalogue\n2. click Wish list\n3. press"))
+    }
+
+    @Test("A row of steps stops where the screen is no longer what it was decided on")
+    func rowStops() {
+        let changes: [(FakeTools) -> Void] = [
+            // The control is gone, is called something else, or another window came up.
+            { $0.tree.remove(at: 1) },
+            { $0.tree[1] = control(2, "button", "Pay now") },
+            { $0.others = [(1, 999_999, "org.example.Shop.desktop")]; $0.window = (7, 999_999, "org.example.Shop.desktop", "Sure?") },
+        ]
+        for change in changes {
+            let tools = FakeTools(shop), planner = ScriptedPlanner([
+                step("click", id: 0, target: "Catalogue", then: [step("click", id: 1, target: "Wish list"), step("click", id: 0, target: "Catalogue")]),
+            ])
+            tools.onAct = { tools, _ in change(tools) }
+            #expect(run(planner, tools, picks: nil, configure: { $0.checksEveryClick = false }) == .answered("all done"))
+            #expect(tools.acted == ["perform_action"] && planner.prompts[1].contains("NOT DONE"))
+        }
+    }
+
+    @Test("A risky step in a row is still asked about, and a no ends it")
+    func rowAsks() {
+        let tools = FakeTools(shop), person = Person(), planner = ScriptedPlanner([
+            step("click", id: 0, target: "Catalogue", then: [step("click", id: 3, target: "Delete account"), step("click", id: 1, target: "Wish list")]),
+        ])
+        #expect(isStopped(run(planner, tools, picks: "Delete account", person: person, configure: { $0.checksEveryClick = false })))
+        #expect(tools.acted == ["perform_action"] && person.asked.count == 1)
+    }
+
+    @Test("Only steps that need no look can be decided ahead, and a made-up id ends the row")
+    func rowParsing() throws {
+        let row = try Proposal(json: step("click", id: 0, then: [step("press", text: "Tab"), step("open", text: "Shop"), step("press", text: "Enter")]))
+        #expect(row.then.map(\.kind) == [.press])
+        #expect(try Proposal(json: step("open", text: "Shop", then: [step("press", text: "Enter")])).then.isEmpty)
+        let tools = FakeTools(shop)
+        _ = run(ScriptedPlanner([step("click", id: 0, target: "Catalogue", then: [step("click", id: 99, target: "x"), step("click", id: 1, target: "Wish list")])]),
+            tools, picks: nil, configure: { $0.checksEveryClick = false })
+        #expect(tools.acted == ["perform_action"])
+    }
+
+    @Test("A field that takes no text from accessibility tools gets keys, once it has the focus")
+    func fieldByKeys() {
+        func field(_ states: [String]) -> [JSONValue] { [control(1, "entry", "Address", states: ["editable", "focusable"] + states, action: nil)] }
+        for hasFocus in [true, false] {
+            let tools = FakeTools(field([])), good = tools.reply
+            tools.takesFocus = hasFocus
+            tools.reply = .object([("ok", .bool(false)), ("message", .string("element does not expose AT-SPI Value or EditableText interfaces"))])
+            tools.onAct = { tools, tool in if tool == "set_value" { tools.calls.append(("refused", .null)) } else { tools.reply = good } }
+            _ = run(ScriptedPlanner([step("type", id: 0, text: "muse")]), tools, picks: nil)
+            #expect(tools.acted == (hasFocus ? ["set_value", "press_key", "type_text"] : ["set_value"]) && tools.focused == ["ref-1"])
+        }
+    }
+
+    /// A field that takes keys only, as in Chrome.
+    private static func byKeys(_ name: String, _ states: [String] = [], holds: String = "") -> JSONValue {
+        guard case .object(let fields) = control(1, "entry", name, states: ["editable", "focusable"] + states, action: nil) else { return .null }
+        return .object(fields + [("keys_only", .bool(true)), ("text", .object([("content", .string(holds))]))])
+    }
+
+    @Test("A line break in a message never sends it: Shift+Enter in a text, a question in a field of one line")
+    func lineBreaks() {
+        func typed(_ text: String, _ kind: String, _ states: [String], holds: String = "") -> (keys: [String], asked: Int) {
+            let tools = FakeTools([Self.byKeys("Message", states, holds: holds)]), person = Person()
+            tools.window.app = "com.discordapp.Discord.desktop"
+            _ = run(ScriptedPlanner([step(kind, id: 0, text: text)]), tools, picks: nil, person: person)
+            return (tools.calls.compactMap { $0.arguments.get("key")?.stringValue ?? ($0.tool == "type_text" ? $0.arguments.get("text")?.stringValue : nil) }, person.asked.count)
+        }
+        let two = typed("Hi\nsee\tyou", "type", ["multi-line"])
+        #expect(two.keys == ["Ctrl+End", "Hi", "Shift+Enter", "see    you"] && two.asked == 0)
+        #expect(typed("\nmore", "add", ["multi-line"], holds: "draft").keys == ["Ctrl+End", "Shift+Enter", "more"])
+        let line = typed("Hi\nthere", "type", [])
+        #expect(line.keys.isEmpty && line.asked == 1)
+    }
+
+    @Test("A yes is for one window: the same step in another one asks again")
+    func yesPerWindow() {
+        let tools = FakeTools(shop), person = Person(), delete = step("click", id: 3, target: "Delete account")
+        person.answer = true
+        // It changes while the person answers, so that the first try is not taken.
+        person.onAsk = { [unowned person] in if person.asked.count == 1 { tools.window = (2, 999_999, "org.example.Shop.desktop", "Another shop") } }
+        _ = run(ScriptedPlanner([delete, delete]), tools, picks: "Delete account", person: person)
+        #expect(person.asked.count == 2 && tools.acted.filter { $0 == "perform_action" }.count == 1)
+    }
+
+    @Test("Enter on a button without a name asks, as a click on it does")
+    func namelessByKey() {
+        for (name, asks) in [("", true), ("Catalogue", false)] {
+            let tools = FakeTools([control(1, "button", name, states: ["focusable", "focused"])]), person = Person()
+            _ = run(ScriptedPlanner([step("press", text: "Enter")]), tools, picks: nil, person: person)
+            #expect(person.asked.count == (asks ? 1 : 0) && tools.acted.isEmpty == asks)
+        }
+    }
+
+    @Test("Words that would be a command are only words outside a terminal")
+    func harmlessWords() {
+        let tools = FakeTools(shop)
+        #expect(run(ScriptedPlanner([step("type", id: 2, text: "what does sudo mean, and dd if=x")]), tools, picks: nil) == .answered("all done"))
+        #expect(tools.acted == ["set_value"])
+    }
+
+    @Test("With two windows of its terminal behind another app, the person is still at this desktop")
+    func severalTerminals() {
+        let tools = FakeTools([])
+        let desktop = LinuxDesktop(tools: tools, reader: tools, apps: [])
+        desktop.findOwnWindow(ancestors: [77])
+        #expect(!desktop.isStartedHere)
+        tools.others = [(id: 8, pid: 77, app: "org.example.Shell.desktop"), (id: 9, pid: 77, app: "org.example.Shell.desktop")]
+        desktop.findOwnWindow(ancestors: [77])
+        #expect(desktop.isStartedHere)
+    }
+
+    @Test("Under tmux the terminal in front at the start is its own")
+    func multiplexer() {
+        for (app, hidden, isOwn) in [("org.gnome.Ptyxis.desktop", true, true), ("org.gnome.Ptyxis.desktop", false, false), ("org.example.Shop.desktop", true, false)] {
+            let tools = FakeTools([])
+            tools.window.app = app
+            let desktop = LinuxDesktop(tools: tools, reader: tools, apps: [])
+            desktop.findOwnWindow(ancestors: [5], hidden: hidden)
+            #expect(desktop.isStartedHere == isOwn)
+        }
+    }
+
+    @Test("A page that says it is loading for ever is not waited for once it holds still")
+    func foreverLoading() {
+        let tools = FakeTools(shop + [control(9, "document web", "Page", states: ["busy"], action: nil)])
+        tools.onAct = { tools, _ in tools.tree[0] = control(1, "button", "Changed") }
+        let started = Date()
+        _ = run(ScriptedPlanner([step("click", id: 1, target: "Wish list")]), tools, picks: "Wish list", configure: { ($0.settle, $0.settleLimit) = (0.1, 6) })
+        let took = Date().timeIntervalSince(started)
+        #expect(tools.acted == ["perform_action"] && took > 1.4 && took < 4)
     }
 
     @Test("Adding goes to the end; writing over a longer text asks first")
@@ -374,6 +665,43 @@ struct OpenAgentTests {
         #expect(Roles.elements(tree).map(\.label) == ["Motor", "Battery"])
     }
 
+    @Test("The list says each thing once: a row above its controls, no layout that repeats them, but all it adds")
+    func listSaysOnce() {
+        func said(_ controls: [JSONValue]) -> [String] {
+            PlannerPrompt.describe(Screen(windowId: 1, pid: 1, appId: "", appName: "", title: "", elements: Roles.elements(controls)))
+                .split(separator: "\n").map(String.init)
+        }
+        #expect(said([
+            control(1, "table row", "Lamp Buy", action: nil), control(2, "link", "Lamp", parent: 1), control(3, "button", "Buy", parent: 1),
+            control(4, "table row", "Vase 87 points Buy", action: nil), control(5, "button", "Buy", parent: 4),
+        ]) == ["  in \"Lamp Buy\":", "    [1] link \"Lamp\"", "    [2] button \"Buy\"",
+               "[4] button \"Buy\" in \"Vase 87 points Buy\""])
+        #expect(said([control(1, "table row", "Vase 87 points", action: nil), control(2, "link", "Vase", ref: "x")]) == ["    Vase 87 points", "[1] link \"Vase\""])
+        #expect(said([control(1, "list item", "Lamp"), control(2, "link", "Look", parent: 1), control(3, "button", "Buy", parent: 1)])
+            == ["[0] row \"Lamp\"", "    [1] link \"Look\"", "    [2] button \"Buy\""])
+        // A row that is switched off is something else than layout.
+        guard case .object(var off) = control(1, "table row", "Wi-Fi", action: nil) else { return }
+        off.removeAll { $0.0 == "states" }
+        #expect(said([.object(off + [("states", .array([.string("showing")]))])]) == ["    row \"Wi-Fi\" (unavailable)"])
+    }
+
+    @Test("A name it saw only in part is questioned once, with what was there")
+    func madeUpNames() {
+        var names = Names()
+        ["HB-1054 Ada Park Delayed", "Ben Okafor", "The Verge", "all the news", "Ada Park, Floor 4"].forEach { names.learn($0) }
+        #expect(names.mixedUp(in: "Ada Kim has the most: $1,898.")?.said == "Ada Kim")
+        #expect(names.mixedUp(in: "Ada Kim")?.seen == ["Ada Park"])
+        for fine in ["Ada Park has the most", "The Arc browser", "Ben. Then Ada, Karl", "Karl Berg is new", "Ada (Floor 4)", "ada kim"] {
+            #expect(names.mixedUp(in: fine) == nil, "\(fine)")
+        }
+        let tools = FakeTools([control(1, "button", "Ada Park"), control(2, "text box", "To", states: ["editable"], action: nil)])
+        let planner = ScriptedPlanner([
+            step("type", id: 1, text: "Ada Kim"), step("type", id: 1, text: "Ada Park"), step("done", text: "Wrote to Ada Lee"), step("done", text: "Wrote to Ada Lee"),
+        ])
+        #expect(run(planner, tools, picks: nil) == .answered("Wrote to Ada Lee"))
+        #expect(tools.acted == ["set_value"] && planner.prompts[1].contains("\"Ada Park\" was") && planner.prompts.count == 4)
+    }
+
     @Test("A long page is cut around what is in view")
     func longPage() {
         let nodes = (0..<900).map { index -> JSONValue in
@@ -451,6 +779,9 @@ struct OpenAgentTests {
         let call = clicked("click", at: Spot(x: 5, y: 5)).calls.last { $0.tool == "click" }?.arguments
         #expect(call?.get("x")?.intValue == 105 && call?.get("y")?.intValue == 55)
         #expect(clicked("double_click", at: Spot(x: 5, y: 5)).calls.last { $0.tool == "click" }?.arguments.get("click_count")?.intValue == 2)
+        // An app that counts the shadow around its window of 800 x 600.
+        let shadowed = clicked("click", at: Spot(x: 17, y: 17, frame: (824, 625))).calls.last { $0.tool == "click" }?.arguments
+        #expect(shadowed?.get("x")?.intValue == 105 && shadowed?.get("y")?.intValue == 55)
         // Scrolled away: its pane is scrolled first.
         #expect(clicked("click", at: Spot(x: 9, y: 9, scroll: "down"), Spot(x: 5, y: 5)).acted == ["scroll", "click"])
         // Nowhere, or beyond the window's edge.
@@ -468,12 +799,44 @@ struct OpenAgentTests {
         #expect(eager.thinking[0] == 300)
     }
 
-    @Test("A nameless button asks first, a nameless slider is set by value")
+    @Test("A button without a name is looked at; the person is asked when it looks risky or like nothing")
+    func looksAtNameless() {
+        func asked(_ sees: String?) -> (acted: [String], asked: [String]) {
+            let tools = FakeTools([control(1, "button", "", states: ["focusable"])]), person = Person()
+            let planner = ScriptedPlanner([step("click", id: 0, target: "unnamed button")])
+            planner.sees = sees
+            _ = run(planner, tools, picks: "unnamed button", person: person, configure: { $0.sight = .needed })
+            return (tools.acted, person.asked)
+        }
+        #expect(asked("Open the main menu").asked.isEmpty)
+        #expect(asked("Open the main menu").acted == ["perform_action"])
+        #expect(asked("Send the message").acted.isEmpty)
+        #expect(asked("Send the message").asked.first?.contains("Send the message") == true)
+        #expect(asked("Sends the message").acted.isEmpty && asked("Publishes the post").acted.isEmpty)
+        #expect(asked("unknown").asked.count == 1 && asked(nil).asked.count == 1)
+    }
+
+    @Test("A careful run thinks hard at the start and checks once before it is done")
+    func careful() {
+        let planner = ScriptedPlanner([
+            step("click", id: 0, target: "Catalogue"), step("done", text: "one"), step("click", id: 0, target: "Catalogue"), step("done", text: "two"),
+        ])
+        #expect(run(planner, FakeTools(shop), picks: "Catalogue", configure: { $0.careful = true }) == .answered("two"))
+        #expect(planner.thinking.map { $0 > OpenAIModel.quickThinking } == [true, false, true, false])
+        #expect(planner.prompts[2].contains("You want to finish with: \"one\""))
+        let plain = ScriptedPlanner([step("click", id: 0, target: "Catalogue"), step("done", text: "one")])
+        #expect(run(plain, FakeTools(shop), picks: "Catalogue") == .answered("one"))
+    }
+
+    @Test("A nameless button asks first, a nameless list just opens, a nameless slider is set by value")
     func nameless() {
         let person = Person()
         let button = FakeTools([control(1, "button", "", states: ["focusable"])])
         _ = run(ScriptedPlanner([step("click", id: 0, target: "unnamed button")]), button, picks: "unnamed button", person: person)
         #expect(button.acted.isEmpty && person.asked.count == 1)
+        let list = FakeTools([control(1, "combo box", "", states: ["focusable"])])
+        _ = run(ScriptedPlanner([step("click", id: 0, target: "unnamed combo box")]), list, picks: "unnamed combo box", person: person)
+        #expect(list.acted == ["perform_action"] && person.asked.count == 1)
         let slider = FakeTools([control(1, "slider", "", states: ["focusable"], action: nil)])
         _ = run(ScriptedPlanner([step("type", id: 0, text: "1.25"), step("type", id: 0, text: "big")]), slider, picks: nil, person: person)
         #expect(slider.acted == ["set_value"])

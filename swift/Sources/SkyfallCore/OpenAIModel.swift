@@ -33,7 +33,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
     /// `modelId` nil asks the server which model it runs.
     public init(
         endpoint: String, profile: ModelProfile? = nil, modelId: String? = nil,
-        apiKey: String? = nil, timeout: Double = 30
+        apiKey: String? = nil, timeout: Double = 120
     ) throws {
         // Reject a bad endpoint here, before anything is sent.
         let models = try localURL(endpoint: endpoint, suffix: "models")
@@ -54,7 +54,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         if let modelId {
             id = modelId
         } else {
-            let reply = try Self.send(Self.request(models, apiKey: apiKey), on: session, timeout: timeout)
+            let reply = try Self.send(Self.request(models, apiKey: apiKey), on: session, timeout: min(timeout, 25))
             guard let reported = reply.get("data")?[0]?.get("id")?.stringValue else {
                 throw SkyfallError("the model server lists no model at /models")
             }
@@ -241,7 +241,10 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         .object([("role", .string(role)), ("content", content)])
     }
 
-    /// One greedy, non-thinking completion; returns its first choice.
+    /// With more room than this it is asked to think hard.
+    public static let quickThinking = 2000
+
+    /// One completion, greedy when it does not think; returns its first choice.
     private func chat(
         _ messages: [JSONValue], maxTokens: Int, thinking: Int = 0, extra: [(String, JSONValue)] = []
     ) throws -> JSONValue {
@@ -252,7 +255,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         ] + (thinking > 0 ? [
             // Sampled as the server is set up to: thoughts at temperature 0
             // tend to repeat themselves.
-            ("reasoning_effort", .string("low")),
+            ("reasoning_effort", .string(thinking > Self.quickThinking ? "high" : "low")),
             ("chat_template_kwargs", .object([("enable_thinking", .bool(true))])),
             ("thinking_budget_tokens", .int(thinking)),
         ] : [

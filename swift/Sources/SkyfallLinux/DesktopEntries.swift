@@ -71,26 +71,61 @@ public enum DesktopEntries {
         return aliases.filter { $0.key != $0.value }
     }
 
+    /// The command behind "New Window" in the menu of an app's icon.
+    static func newWindowCommand(_ entry: String) -> [String]? {
+        guard let action = entry.components(separatedBy: "[Desktop Action ").dropFirst().first(where: { $0.hasPrefix("new-window]") }),
+            let line = action.components(separatedBy: "\n[")[0].split(separator: "\n").first(where: { $0.hasPrefix("Exec=") })
+        else { return nil }
+        return line.dropFirst(5).split(separator: " ").map(String.init).filter { !$0.hasPrefix("%") }
+    }
+
+    /// Another window of an app that is already open.
+    public static func launchWindow(_ app: AppRef) throws {
+        guard let file = app.url, let entry = try? String(contentsOfFile: file, encoding: .utf8), let command = newWindowCommand(entry)
+        else { throw SkyfallError("\(app.name) opens no second window.") }
+        try startApart(["/usr/bin/env"] + command)
+    }
+
+    /// Run by the session's service manager, as GNOME does with what is
+    /// clicked in its dock: with the desktop's own environment, not that of
+    /// the shell this runs in, and without a tie to its terminal.
+    private static func startApart(_ command: [String]) throws {
+        // Until its last process ends, since launchers end at once.
+        try run("/usr/bin/systemd-run", ["--user", "--quiet", "--collect", "--property=ExitType=cgroup", "--"] + command)
+    }
+
+    /// Wait for a program that starts something, and throw what it complains of.
+    private static func run(_ program: String, _ arguments: [String]) throws {
+        let process = Process(), errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = arguments
+        (process.standardInput, process.standardOutput, process.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, errors)
+        try process.run()
+        let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw SkyfallError("it did not start: \(said.prefix(300))") }
+    }
+
+    /// The processes that started this one, nearest first.
+    public static func ancestors() -> [Int32] {
+        var found: [Int32] = [], pid = getppid()
+        while pid > 1, found.count < 40, let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+            // The name before it may hold spaces and brackets.
+            let parent = stat.components(separatedBy: ") ").last?.split(separator: " ").dropFirst().first.flatMap({ Int32($0) }) {
+            found.append(pid)
+            pid = parent
+        }
+        return found
+    }
+
     /// Start an app the way its launcher icon does.
     public static func launch(_ app: AppRef) throws {
         guard let file = app.url else { throw SkyfallError("\(app.name) has no launcher.") }
-        let process = Process()
         // `gio launch` ends before some of these apps got its message, and
         // then no window opens.
-        let activates = (try? String(contentsOfFile: file, encoding: .utf8))?
-            .split(separator: "\n").contains("DBusActivatable=true") == true
-        process.executableURL = URL(fileURLWithPath: activates ? "/usr/bin/gapplication" : "/usr/bin/gio")
-        process.arguments = ["launch", activates ? URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent : file]
-        process.standardOutput = FileHandle.nullDevice
-        let errors = Pipe()
-        process.standardError = activates ? errors : FileHandle.nullDevice
-        // The app outlives this process and must not learn its settings.
-        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SKYFALL_") }
-        try process.run()
+        guard (try? String(contentsOfFile: file, encoding: .utf8))?.split(separator: "\n").contains("DBusActivatable=true") == true
+        else { return try startApart(["/usr/bin/gio", "launch", file]) }
         // This one only passes the message on, and says when nobody took it.
-        guard activates else { return }
-        let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw SkyfallError("\(app.name) did not start: \(said.prefix(300))") }
+        try run("/usr/bin/gapplication", ["launch", URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent])
     }
 }
