@@ -1,4 +1,4 @@
-//! The `Model` boundary: one protocol, one backend.
+//! The `Model` boundary and the in-process backend.
 //!
 //! [`FfiModel`] loads `liblitert-lm.dylib` in-process on a dedicated
 //! inference thread. The prompt templates, id alphabet, softmax and
@@ -96,6 +96,8 @@ public typealias ReplyProgress = @Sendable (String) -> Void
 public protocol Model: AnyObject {
     /// Backend name used in output.
     var name: String { get }
+    /// How this model is asked, and how sure it has to be.
+    var profile: ModelProfile { get }
     /// Engine/model load time in ms (valid once ready).
     var loadMs: Double { get }
     /// Block until the model is ready; returns the load time in ms.
@@ -135,6 +137,8 @@ public protocol Model: AnyObject {
 /// Backends that only implement the original five calls keep working; the
 /// extras throw until the backend grows them.
 extension Model {
+    public var profile: ModelProfile { .gemma }
+
     public func prepareShuffled(_ elements: [ModelElement]) throws -> Double {
         throw SkyfallError("prepareShuffled is unsupported by \(name)")
     }
@@ -219,8 +223,13 @@ public func prefixLines(_ candidates: [(id: String, role: String, label: String)
     candidates.map { "\($0.id) \($0.role) \"\($0.label)\"" }.joined(separator: "\n")
 }
 
+/// What the system turn of an element pick says, without turn markers.
+public func pickSystemText(_ lines: String) -> String {
+    "You pick the UI element for the next step of a task. Elements of the frontmost screen, one per line as id role \"label\":\n\(lines)\nIf no listed element fits the task, answer none.\nReply with only the element id (a single letter), or none."
+}
+
 public func prefixText(_ lines: String) -> String {
-    "<|turn>system\nYou pick the UI element for the next step of a task. Elements of the frontmost screen, one per line as id role \"label\":\n\(lines)\nIf no listed element fits the task, answer none.\nReply with only the element id (a single letter), or none.<turn|>\n<|turn>user\n"
+    "<|turn>system\n\(pickSystemText(lines))<turn|>\n<|turn>user\n"
 }
 
 public func suffixText(_ task: String) -> String {
@@ -231,7 +240,12 @@ public func suffixText(_ task: String) -> String {
 /// element performs it. Byte-identical to `scripts/skyfall_model.py`'s
 /// `VERIFY_SUFFIX_TEMPLATE`.
 public func verifySuffixText(task: String, label: String, role: String) -> String {
-    "\(task)\n\nThe assistant proposes to click the element labelled \"\(label)\" (\(role)). Does clicking that element perform the request? Answer with one word: yes or no.<turn|>\n<|turn>model\n"
+    suffixText(verifyTurn(task: task, label: label, role: role))
+}
+
+/// What the verification turn says, without turn markers.
+public func verifyTurn(task: String, label: String, role: String) -> String {
+    "\(task)\n\nThe assistant proposes to click the element labelled \"\(label)\" (\(role)). Does clicking that element perform the request? Answer with one word: yes or no."
 }
 
 /// Cache key for a prepared prefix: the first 16 hex digits of the SHA-256 of
@@ -270,7 +284,7 @@ public func groundMessage(image: URL, target: String) -> String {
                 ("type", .string("image")),
             ]),
             .object([
-                ("text", .string("Point to the \(target).")),
+                ("text", .string(ModelProfile.gemma.pointPrompt(target))),
                 ("type", .string("text")),
             ]),
         ])),
@@ -306,8 +320,10 @@ public func textMessage(_ text: String) -> String {
         ("role", .string("user")),
     ]), sortedKeys: true)
 }
-/// First `[digits , digits` match, y then x.
-public func groundPoint(_ raw: String) -> (y: Int64, x: Int64)? {
+/// First `[digits , digits` match, read in the order the model writes them.
+public func groundPoint(
+    _ raw: String, order: ModelProfile.CoordinateOrder = .yThenX
+) -> (y: Int64, x: Int64)? {
     let bytes = Array(raw.utf8)
 
     func skipSpaces(_ index: Int) -> Int {
@@ -333,12 +349,12 @@ public func groundPoint(_ raw: String) -> (y: Int64, x: Int64)? {
     var index = 0
     while index < bytes.count {
         if bytes[index] == 0x5B /* [ */ {
-            if let (y, cursor0) = readNumber(skipSpaces(index + 1)) {
+            if let (first, cursor0) = readNumber(skipSpaces(index + 1)) {
                 var cursor = skipSpaces(cursor0)
                 if cursor < bytes.count, bytes[cursor] == 0x2C /* , */ {
                     cursor = skipSpaces(cursor + 1)
-                    if let (x, _) = readNumber(cursor) {
-                        return (y, x)
+                    if let (second, _) = readNumber(cursor) {
+                        return order == .yThenX ? (first, second) : (second, first)
                     }
                 }
             }
@@ -417,10 +433,10 @@ public func modelRoot() -> URL {
 public let LITERT_MODEL_FILENAME = "gemma-4-E2B-skyfall_coreai_4k.litertlm"
 public let DEFAULT_LITERT_MODEL = "models/\(LITERT_MODEL_FILENAME)"
 
-/// Spawn the in-process FFI backend. `litertLib`/`dispatchDir` override the
-/// dylib and dispatch library locations.
+/// Spawn the model's backend. `litertLib`/`dispatchDir` override the dylib and
+/// dispatch library locations.
 public func spawnModel(model: URL, litertLib: URL?, dispatchDir: URL?) throws -> any Model {
-    try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
+    try ModelBackend.litert(model: model, litertLib: litertLib, dispatchDir: dispatchDir).makeModel()
 }
 
 // ---------------------------------------------------------------------------

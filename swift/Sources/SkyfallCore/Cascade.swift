@@ -846,11 +846,12 @@ func safetyQuestion(
     args: ActArgs, note: inout String?, timings: inout Timings
 ) throws -> String? {
     guard !args.noSafetyCheck else { return nil }
+    let threshold = max(args.threshold, model.profile.minimumConfidence)
     // Safety check 1: the shuffled-tree consistency check.
     let safetyStarted = DispatchTime.now()
     let shuffled = try model.decideShuffled(modelElements, task: args.task, shortlist: args.shortlist)
     timings.safetyMs = elapsedMsPublic(safetyStarted)
-    if shuffled.index != index || shuffled.p < args.threshold {
+    if shuffled.index != index || shuffled.p < threshold {
         let other = shuffled.index.flatMap { $0 < modelElements.count ? modelElements[$0].label : nil }
         let note0 = "safety: the shuffled tree disagreed (picked \(other ?? "?") p = \(rustDoubleString(shuffled.p)))"
         note = note.map { "\($0); \(note0)" } ?? note0
@@ -1533,6 +1534,7 @@ private func decideStages(
         )
     }
     let activeModel = model!
+    args.threshold = max(args.threshold, activeModel.profile.minimumConfidence)
     timings.loadMs = try activeModel.ensureReady()
     prepareModel(model: activeModel, elements: modelElements, timings: &timings)
 

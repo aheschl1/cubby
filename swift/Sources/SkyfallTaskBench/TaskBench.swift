@@ -65,6 +65,7 @@ final class RecordingModel: Model, @unchecked Sendable {
     }
 
     var name: String { base.name }
+    var profile: ModelProfile { base.profile }
     var loadMs: Double { base.loadMs }
     func ensureReady() throws -> Double { try base.ensureReady() }
     func prepare(_ elements: [ModelElement]) throws -> Double { try base.prepare(elements) }

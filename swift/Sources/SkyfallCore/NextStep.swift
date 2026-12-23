@@ -379,7 +379,10 @@ public func planNextStep(
     // Looking around is no progress: what it brings up has to be as clear as
     // a first step.
     let onlyLooked = done.allSatisfy(isExploring)
-    let threshold = max(threshold ?? nextStepThreshold, onlyLooked && !done.isEmpty ? firstStepThreshold : 0)
+    let threshold = max(
+        threshold ?? nextStepThreshold, onlyLooked && !done.isEmpty ? firstStepThreshold : 0,
+        model.profile.minimumConfidence
+    )
     // Text that belongs to a named field is not the request's free text.
     let fieldTexts = fieldAwareParts(goal, payload: nil).flatMap { part in
         [namedFieldText(part)].compactMap { $0 } + mailFieldTexts(part)
@@ -484,11 +487,15 @@ public func planNextStep(
         let offered = screenCandidates(usable, task: part).top
         guard !offered.isEmpty else { continue }
         for task in phrasings(of: part, done: done, appName: appName) {
-            let pick = try model.decide(
-                offered.map { ModelElement(role: $0.role, label: $0.label) }, task: task, shortlist: nil
-            )
+            let choices = offered.map { ModelElement(role: $0.role, label: $0.label) }
+            let pick = try model.decide(choices, task: task, shortlist: nil)
             weakest = pick.p
             guard let index = pick.index, index < offered.count, pick.p >= threshold else { continue }
+            if model.profile.checksPicksTwice {
+                let again = try model.decideShuffled(choices, task: task, shortlist: nil)
+                weakest = min(pick.p, again.p)
+                guard again.index == index, again.p >= threshold else { continue }
+            }
             let element = offered[index]
             // "Open the issue about X" is not "New issue", and nobody asked
             // to send yet: such a pick has to be sure or named.
