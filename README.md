@@ -1,12 +1,13 @@
 <p align="center"><img src="linux/package/computa.svg" width="88" alt=""></p>
 <h1 align="center">Computa</h1>
 <p align="center"><b>Ubuntu desktop computer use.</b></p>
-<p align="center"><img src="docs/demo/form.gif" width="800" alt="Computa fills in a booking form with seven fields"></p>
+<p align="center"><img src="docs/demo/hotel.gif" width="800" alt="Computa compares four hotels in Firefox, fills in the booking form, asks before it confirms, and books"></p>
 
-
-| <img src="docs/demo/dark.gif" alt="Computa switches the desktop to dark mode"> | <img src="docs/demo/calculator.gif" alt="Computa works out a percentage in the calculator"> |
-|:--:|:--:|
-| "switch to dark mode in the settings" · 6.6 s | "what is 17.5 percent of 2480?" · 6.9 s |
+| <img src="docs/demo/background.gif" width="800" alt="Computa writes the minutes on its own workspace while the person types a letter, then they switch over to see the document"> |
+|:--:|
+| "in the background, turn Documents/meeting-notes.txt into tidy minutes with a table of who does what by when, and open them in Writer" · 32.6 s |
+| <img src="docs/demo/tidy.gif" width="800" alt="Computa reads eleven files, sorts them into five folders, renames the PDFs and opens the folder of invoices"> |
+| "sort my Downloads into folders by what the files are, name the pdfs by date and sender, and show me the invoices" · 34.2 s |
 
 <p align="center"><sub>Real time, using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
 
