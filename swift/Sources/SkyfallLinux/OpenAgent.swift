@@ -735,6 +735,11 @@ extension Agent {
         "move to trash", "permanently", "install", "restart", "reboot", "shut down", "power off", "suspend", "share",
         "replace", "wipe", "clear", "revoke", "deactivate", "unsubscribe", "donate", "subscribe", "upload", "call",
     ]
+    /// Buttons that start with these commit the person. Elsewhere the same words are things: an address book, the rent.
+    private static let commits: Set<String> = ["book", "reserve", "rent", "bid", "hire", "enroll", "enrol", "register"]
+    private static func commits(_ element: Element) -> Bool {
+        element.role == "AXButton" && words(element.label).first.map(commits.contains) == true
+    }
     private static func isAlsoRisky(_ label: String) -> Bool { alsoRisky.contains { containsPhrase(haystack: label, needle: $0) } }
 
     /// The goal of a long task may well say "send" or "delete", which must
@@ -751,7 +756,7 @@ extension Agent {
         switch action {
         case .click(let element, _, _):
             return needsConfirmation(task: step.target, label: element.label) || isHighRisk(element)
-                || Self.isAlsoRisky(element.label)
+                || Self.isAlsoRisky(element.label) || Self.commits(element)
                 || isUnaskedChange(task: goal, element: element) || agreesToRiskyDialog(element)
                 || words(element.label).first == "close" && element.node?.inPage != true
                 // A button without a name may do anything; a list only opens.
@@ -778,7 +783,7 @@ extension Agent {
             if ["del", "delete"].contains(combo.key), !inText { return true }
             if ["space", "return"].contains(combo.key), let focused = screen.focused, !inText,
                 needsConfirmation(task: "", label: focused.label) || isHighRisk(focused) || focused.node?.isNameless == true
-                    || Self.isAlsoRisky(focused.label) { return true }
+                    || Self.isAlsoRisky(focused.label) || Self.commits(focused) { return true }
             return needsConfirmationAction(
                 task: "", action: action, frontAppName: screen.appNames, focused: screen.focusedField,
                 displays: [], dialog: dialog

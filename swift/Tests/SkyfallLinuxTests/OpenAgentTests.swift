@@ -246,7 +246,7 @@ struct OpenAgentTests {
 
     @Test("What deletes, sends, pays or installs asks first, by click and by key")
     func riskyByAnyRoute() {
-        for label in ["Move to Trash", "Empty Trash…", "Delete Permanently", "Remove", "Send", "Buy now", "Pay", "Uninstall",
+        for label in ["Book now", "Reserve", "Move to Trash", "Empty Trash…", "Delete Permanently", "Remove", "Send", "Buy now", "Pay", "Uninstall",
                       "Install", "Log Out", "Restart…", "Power Off…", "Format Disk…", "Erase", "Discard", "Discard All", "Reset All Settings",
                       "Sign out", "Submit payment", "Replace", "Overwrite", "Post", "Publish", "Share"] {
             let tools = FakeTools([control(1, "button", label)]), person = Person()
@@ -438,6 +438,21 @@ struct OpenAgentTests {
         let planner = ScriptedPlanner([reply])
         _ = run(planner, FakeTools(shop), picks: "Catalogue")
         #expect(planner.prompts[1].contains("NOT DONE: the last 2 of those steps") && planner.prompts[1].contains("[99]"))
+    }
+
+    @Test("Each request says what day it is and where home is")
+    func whatIsAround() {
+        #expect(PlannerPrompt.around(Date(timeIntervalSince1970: 1_798_070_400), in: TimeZone(secondsFromGMT: 0)!).hasPrefix("Today is Thursday, 24 December 2026. The home folder is /"))
+        #expect(PlannerPrompt.opening(goal: "x").contains(PlannerPrompt.around()) && PlannerPrompt.next(goal: "x").contains(PlannerPrompt.around()))
+    }
+
+    @Test("A place that has booking or registering in its name is no commitment")
+    func placesAreNotCommitments() {
+        for (role, label) in [("button", "Address Book"), ("link", "Book reviews"), ("button", "Notebook")] {
+            let tools = FakeTools([control(1, role, label)]), person = Person()
+            _ = run(ScriptedPlanner([step("click", id: 0, target: label)]), tools, picks: nil, person: person)
+            #expect(person.asked.isEmpty, "\(label)")
+        }
     }
 
     @Test("A command that sends something is asked about, as a click on Send is", arguments: [

@@ -285,7 +285,15 @@ enum PlannerPrompt {
     }
 
     /// How the conversation starts.
-    static func opening(goal: String) -> String { "Goal: \(goal)" }
+    static func opening(goal: String) -> String { "Goal: \(goal)\n\(around())" }
+
+    /// What a person at this computer knows without looking. Left out, the
+    /// model makes it up: a year from its training, a home folder "user".
+    static func around(_ now: Date = Date(), in zone: TimeZone = .current) -> String {
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX"); day.timeZone = zone; day.dateFormat = "EEEE, d MMMM yyyy"
+        return "Today is \(day.string(from: now)). The home folder is \(FileManager.default.homeDirectoryForCurrentUser.path)."
+    }
 
     /// How it goes on when a request is done.
     static func next(goal: String) -> String {
@@ -293,6 +301,7 @@ enum PlannerPrompt {
         The person's next request: "\(goal)"
         It may build on what you did before, or be about something else. Your notes and the steps above may be out of date: \
         the screen counts. Nothing you were allowed before is allowed now.
+        \(around())
         """
     }
 
