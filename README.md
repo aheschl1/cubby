@@ -1,6 +1,6 @@
 <p align="center"><img src="linux/package/computa.svg" width="88" alt=""></p>
 <h1 align="center">Computa</h1>
-<p align="center"><b>Ubuntu desktop computer use.</b>
+<p align="center"><b>Ubuntu desktop computer use.</b></p>
 <p align="center"><img src="docs/demo/form.gif" width="800" alt="Computa fills in a booking form with seven fields"></p>
 
 
@@ -60,8 +60,5 @@ Settings: `~/.config/skyfall/settings` · Logs: `~/.config/skyfall/logs` · [Mor
 ## Credits
 
 - **[Skyfall](https://github.com/PycKamil/skyfall)** by Kamil Pyć (MIT): Computa is built on it. Its core, safety rules and history are in this repo.
-- **[computer-use-linux](https://github.com/agent-sh/computer-use-linux)** by Avi Fenesh (MIT): windows, pointer and keyboard on Linux, with [four small patches](linux/computer-use-linux).
-- **[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)** by NVIDIA (CC BY 4.0), **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** (Apache-2.0) and **[Silero VAD](https://github.com/snakers4/silero-vad)** (MIT): speech.with
-- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT) and **Muse Glimmer 1.5** by Meta: the server and model it is tested with.
 
 [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
