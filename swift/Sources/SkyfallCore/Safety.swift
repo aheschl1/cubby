@@ -182,7 +182,7 @@ private let backingOut: Set<String> = [
 
 /// True when a dialog says that agreeing does something that cannot be taken
 /// back.
-func isRiskyDialog(_ text: String?) -> Bool {
+public func isRiskyDialog(_ text: String?) -> Bool {
     guard let text else { return false }
     return DIALOG_RISKS.contains { containsPhrase(haystack: text, needle: $0) }
 }

@@ -758,7 +758,8 @@ extension Agent {
             return needsConfirmation(task: step.target, label: element.label) || isHighRisk(element)
                 || Self.isAlsoRisky(element.label) || Self.commits(element)
                 || isUnaskedChange(task: goal, element: element) || agreesToRiskyDialog(element)
-                || words(element.label).first == "close" && element.node?.inPage != true
+                // Closing a dialog, such as a welcome, only puts it away.
+                || words(element.label).first == "close" && element.node?.inPage != true && (element.dialog == nil || isRiskyDialog(element.dialog))
                 // A button without a name may do anything; a list only opens.
                 || element.node?.isNameless == true && element.role != "AXPopUpButton"
         // With terminals allowed, working in one is not a question each time. Sending something from there is, and ending what it didn't start.

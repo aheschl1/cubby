@@ -440,6 +440,22 @@ struct OpenAgentTests {
         #expect(planner.prompts[1].contains("NOT DONE: the last 2 of those steps") && planner.prompts[1].contains("[99]"))
     }
 
+    @Test("Closing a welcome dialog is no question, closing a window or a dialog about losing work is")
+    func closing() {
+        let button = control(2, "button", "Close", parent: 1)
+        for (tree, asks) in [
+            ([control(1, "dialog", "Welcome!", action: nil), button, control(3, "label", "This is your first time.", parent: 1, action: nil)], 0),
+            ([control(1, "dialog", "Save changes?", action: nil), button, control(3, "label", "Your changes will be lost if you don't save them.", parent: 1, action: nil)], 1),
+            ([control(1, "frame", "Notes", action: nil), button], 1),
+        ] {
+            let tools = FakeTools(tree), person = Person()
+            tools.dialogs = { [] }
+            person.answer = false
+            _ = run(ScriptedPlanner([step("click", id: 0, target: "Close")]), tools, picks: "Close", person: person)
+            #expect(person.asked.count == asks, "\(asks) \(person.asked)")
+        }
+    }
+
     @Test("Each request says what day it is and where home is")
     func whatIsAround() {
         #expect(PlannerPrompt.around(Date(timeIntervalSince1970: 1_798_070_400), in: TimeZone(secondsFromGMT: 0)!).hasPrefix("Today is Thursday, 24 December 2026. The home folder is /"))
