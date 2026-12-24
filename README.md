@@ -1,6 +1,7 @@
 <p align="center"><img src="linux/package/cubby.svg" width="88" alt=""></p>
 <h1 align="center">Cubby</h1>
 <p align="center"><b>Ubuntu desktop computer use.</b></p>
+<p align="center"><sub>Videos using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
 <p align="center"><img src="docs/demo/amazon.gif" width="800" alt="Cubby reads a parts list in LibreOffice and puts all five parts in an Amazon cart"></p>
 <p align="center">"add every part in this sheet to my amazon.ca cart, then show me the cart. do not check out"<br><sub>3x speed, 1 min 50 s</sub></p>
 
@@ -13,17 +14,14 @@
 <p align="center"><img src="docs/demo/tidy.gif" width="800" alt="Cubby reads eleven files, sorts them into five folders, renames the PDFs and opens the folder of invoices"></p>
 <p align="center">"sort my Downloads into folders by what the files are, name the pdfs by date and sender, and show me the invoices"<br><sub>Real time, 34 s</sub></p>
 
-<p align="center"><sub>Using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
-
-- **Reads the screen as text**, through accessibility. Screenshots only when needed.
-- **Many steps per reply.**
-- **Type or talk.** Correct it while it works.
-- **Works in the background**, on a workspace of its own.
-- **Asks first** before it sends, buys or deletes.
-- **Remembers** what you tell it to.
+- Through accessibility, **Reads the screen as text**, but screenshots when needed.
+- You can **type or talk**, and redirections are instantaneous.
+- Uses either **your desktop, or a private one**.
+- Includes **safety and approval loops for important actions** BUT with unlimited desktop access, there will be ways a small LLM can screw up.
+- Has a simple **memory** system (txt file).
 
 > [!WARNING]
-> It makes some mistakes. Double check before blind approvals when asked.
+> Muse glimmer (low reasoning) makes some mistakes, but it is pretty solid. I haven't had issues outside of benchmarking, where it spent too much pretend cash.
 
 ## Install
 
