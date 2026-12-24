@@ -18,8 +18,7 @@
 - Includes **safety and approval loops for important actions** BUT with unlimited desktop access, there will be ways a small LLM can screw up.
 - Has a simple **memory** system (txt file).
 
-> [!WARNING]
-> Muse glimmer (low reasoning) makes some mistakes, but it is pretty solid. I haven't had issues outside of benchmarking, where it spent too much pretend cash.
+> Muse glimmer (low reasoning) makes some mistakes, but it is pretty solid. Verify complex tasks, or use another harness for knowledge work.
 
 ## Install
 
