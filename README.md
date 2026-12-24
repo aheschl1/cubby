@@ -23,11 +23,11 @@
 
 ## Install
 
-Ubuntu 26.04, GNOME on Wayland, x86-64. To build: Swift 6.4, Rust, git.
+Ubuntu 26.04, GNOME on Wayland, x86-64.
 
 ```sh
-linux/package/build.sh
-cd build/computa && ./install.sh
+curl -fsSL https://github.com/aheschl1/computa/releases/latest/download/computa.tar.gz | tar xz
+./computa/install.sh
 ```
 
 Log out and in again. The installer asks for your model server: any OpenAI-compatible one that sees images and returns `top_logprobs`, such as
@@ -35,6 +35,19 @@ Log out and in again. The installer asks for your model server: any OpenAI-compa
 ```sh
 llama-server -m Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf --mmproj mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf -ngl all -c 131072 --jinja
 ```
+
+Update: `computa update`. [All releases](https://github.com/aheschl1/computa/releases). Every merge to `main` that changes code makes one.
+
+<details><summary>Build it yourself</summary>
+
+Swift 6.4, Rust and git:
+
+```sh
+linux/package/build.sh
+cd build/computa && ./install.sh
+```
+
+</details>
 
 ## Use
 

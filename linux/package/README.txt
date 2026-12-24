@@ -67,6 +67,7 @@ Good to know
   * Speech becomes text on this computer; no sound leaves it or is kept.
   * Settings are in ~/.config/skyfall/settings.
 
+Update it: computa update
 Remove it: ./uninstall.sh
 
 Computa is built on Skyfall by Kamil Pyc (MIT). computer-use-linux 0.7.73 is by Avi Fenesh (MIT),
