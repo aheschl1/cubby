@@ -36,7 +36,7 @@ jobs:
       - name: Tools
         run: |
           apt-get update -q
-          apt-get install -y -q --no-install-recommends curl ca-certificates file python3
+          apt-get install -y -q --no-install-recommends curl ca-certificates python3-gi gcc libc6-dev
       - name: Scripts
         run: |
           for f in scripts/*.sh linux/package/*.sh linux/package/computa linux/package/get-voice; do bash -n "$f"; done
