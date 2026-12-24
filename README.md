@@ -1,7 +1,6 @@
 <p align="center"><img src="linux/package/cubby.svg" width="88" alt=""></p>
-<h1 align="center">Cubby</h1>
-<p align="center"><b>Ubuntu desktop computer use.</b></p>
-<p align="center"><sub>Videos using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
+<p align="center">Cubby - Ubuntu desktop computer use buddy</p>
+<p align="center"><sub>Example videos run using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
 <p align="center"><img src="docs/demo/amazon.gif" width="800" alt="Cubby reads a parts list in LibreOffice and puts all five parts in an Amazon cart"></p>
 <p align="center">"add every part in this sheet to my amazon.ca cart, then show me the cart. do not check out"<br><sub>3x speed, 1 min 50 s</sub></p>
 
