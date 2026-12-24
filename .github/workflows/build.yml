@@ -1,0 +1,101 @@
+# Tests and packs every pull request. What is merged to main becomes a release that people can install.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Ubuntu 26.04, which is what it runs on.
+    container: swift:6.4-resolute
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        run: echo "version=$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Tools
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends curl ca-certificates file python3
+      - name: Scripts
+        run: |
+          for f in scripts/*.sh linux/package/*.sh linux/package/computa linux/package/get-voice; do bash -n "$f"; done
+          python3 -m py_compile linux/*.py linux/package/*.py
+
+      - name: Test
+        run: scripts/test_linux.sh
+
+      - name: Build the agent, without warnings
+        run: |
+          set -o pipefail
+          swift build --package-path swift -c release --product skyfall-linux --static-swift-stdlib 2>&1 | tee /tmp/build.log
+          ! grep -E '(warning|error):' /tmp/build.log
+
+      # Four minutes to build, and it hardly ever changes.
+      - id: helper
+        uses: actions/cache@v4
+        with:
+          path: build/helper
+          key: helper-resolute-${{ hashFiles('linux/computer-use-linux/*.patch', 'linux/package/build-helper.sh') }}
+      - name: Build the helper
+        if: steps.helper.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1
+          . "$HOME/.cargo/env"
+          linux/package/build-helper.sh
+
+      - name: Pack
+        env:
+          COMPUTA_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          linux/package/build.sh
+          cd build/computa
+          sha256sum --quiet -c SHA256SUMS
+          ! ldd files/skyfall-linux files/computer-use-linux | grep 'not found'
+          cd .. && sha256sum computa.tar.gz | tee computa.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: computa
+          path: |
+            build/computa.tar.gz
+            build/computa.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: computa
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" computa.tar.gz computa.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Computa $VERSION" --generate-notes --latest

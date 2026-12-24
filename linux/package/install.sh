@@ -18,7 +18,7 @@ need=(); for p in python3-gi at-spi2-core xdg-desktop-portal-gnome libcurl4t64 c
 echo "2/5 Programs in $L"
 mkdir -p "$L" "$C" "$HOME/.local/bin"
 install -m755 files/readable-apps files/skyfall-linux files/computer-use-linux files/computer-use-linux-indicator files/get-voice files/own-desktop "$L/"
-install -m644 files/LICENSE-* files/press-shift.py files/listen.py files/watch.py "$L/"; rm -rf "$L/skyfall-desktop@skyfall"; cp -r files/skyfall-desktop@skyfall "$L/"; install -m755 files/computa "$HOME/.local/bin/"; rm -f "$HOME/.local/bin/skyfall"
+install -m644 files/VERSION files/LICENSE-* files/press-shift.py files/listen.py files/watch.py "$L/"; rm -rf "$L/skyfall-desktop@skyfall"; cp -r files/skyfall-desktop@skyfall "$L/"; install -m755 files/computa "$HOME/.local/bin/"; rm -f "$HOME/.local/bin/skyfall"
 if [ ! -f "$C/settings" ]; then
   url=${COMPUTA_SERVER:-}
   [ "$url" ] || [ ! -t 0 ] || read -r -p "Address of your model server [http://127.0.0.1:8080/v1]: " url
