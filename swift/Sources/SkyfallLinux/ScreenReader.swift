@@ -413,7 +413,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                 if node.get("bounds"): item["bounds"] = dict(zip(("x", "y", "width", "height"), node["bounds"]))
                 if node.get("text"): item["text"] = {
                     # The end of a terminal is what counts.
-                    "content": node["text"].rstrip()[-4000:] if node["role"] == "terminal" else node["text"][:2000]}
+                    "content": node["text"].rstrip()[-12000:] if node["role"] == "terminal" else node["text"][:2000]}
                 if node.get("cut"): item["cut"] = True
                 if node.get("selected"): item["selected"] = node["selected"]
                 if "editable" in node["states"] and SPI + "EditableText" not in node["faces"]: item["keys_only"] = True

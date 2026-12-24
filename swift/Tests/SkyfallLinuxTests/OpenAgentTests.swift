@@ -218,7 +218,7 @@ struct OpenAgentTests {
 
     @Test("Prompts, another window or a changed target after planning")
     func changesAfterPlanning() {
-        // The last three are looked at anew instead; either way, no click.
+        // The last four are looked at anew instead; either way, no click.
         let changes: [(FakeTools) -> Void] = [
             { $0.dialogs = { ["dialog"] } },
             { $0.others = [(id: 9, pid: 999_998, app: "xdg-desktop-portal-gnome")] },
@@ -234,7 +234,7 @@ struct OpenAgentTests {
         for (index, change) in changes.enumerated() {
             let tools = FakeTools(shop), planner = ScriptedPlanner([step("click", id: 0, target: "Catalogue")])
             planner.onPlan = { if $0 == 1 { change(tools) } }
-            #expect(isStopped(run(planner, tools, picks: "Catalogue")) == (index < 3))
+            #expect(isStopped(run(planner, tools, picks: "Catalogue")) == (index < 2))
             #expect(tools.acted.isEmpty)
         }
     }
@@ -315,7 +315,7 @@ struct OpenAgentTests {
         #expect(seen(.never, Array(words.prefix(2)), [wrong]) == [false, false])
     }
 
-    @Test("In a terminal a command is typed and run, never sudo or two lines at once")
+    @Test("In a terminal a command is typed and run, never sudo; several run in order")
     func terminals() {
         func shell() -> FakeTools {
             let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
@@ -328,11 +328,63 @@ struct OpenAgentTests {
         let tools = shell(), person = Person()
         #expect(run(ScriptedPlanner([step("type", id: 0, text: "ls ~/Documents\n")]), tools, picks: nil, person: person, after: before) == .answered("all done"))
         #expect(tools.acted == ["type_text", "press_key"] && person.asked.isEmpty)
-        for command in ["sudo ls", "rm -rf /", "ls\nwhoami", "ls\t"] {
+        for command in ["sudo ls", "rm -rf /", "ls\nsudo whoami", "ls\t"] {
             let tools = shell()
             _ = run(ScriptedPlanner([step("type", id: 0, text: command)]), tools, picks: nil, person: person, after: before)
             #expect(tools.acted.isEmpty)
         }
+        // As lines of one step, or as steps of one reply.
+        let ahead = #"{"action": "type", "id": 0, "text": "one", "then": [{"action": "type", "id": 0, "text": "two"}, {"action": "type", "id": 0, "text": "three"}]}"#
+        for reply in [step("type", id: 0, text: "one\ntwo\nthree"), ahead] {
+            let tools = shell(), planner = ScriptedPlanner([reply])
+            _ = run(planner, tools, picks: nil, person: person, after: before)
+            #expect(tools.calls.filter { acting.contains($0.tool) }.map { ($0.arguments.get("text") ?? $0.arguments.get("key"))?.stringValue }
+                == ["one", "Enter", "two", "Enter", "three", "Enter"])
+            #expect(planner.prompts.count == 2)
+        }
+    }
+
+    @Test("What went off the top of a terminal is read, too, once the command is through", arguments: [30, 47, 60, 300])
+    func scrollsBack(count: Int) throws {
+        // 20 rows, with something of an earlier command at the top.
+        let full = ["$ old", "x", "$ show"] + (0..<count).map { "line \($0 / 2)" } + ["$"]
+        for prompt in ["$", "-- more --"] {
+            var top = full.count - 20
+            let text = full.dropLast() + [prompt]
+            func shell(_ lines: some Sequence<String>) -> [JSONValue] {
+                guard case .object(let fields) = control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil) else { return [] }
+                return [.object(fields + [("text", .object([("content", .string(lines.joined(separator: "\n")))]))])]
+            }
+            let tools = FakeTools(shell(["$"]))
+            tools.window.app = "org.gnome.Ptyxis.desktop"
+            var before = Conversation()
+            before.terminals = [1]
+            tools.onAct = { tools, _ in
+                switch tools.calls.last?.arguments.get("key")?.stringValue {
+                case "Shift+Page_Up": top = max(0, top - 20)
+                case "Shift+End": top = full.count - 20
+                default: break
+                }
+                tools.tree = shell(text[top..<(top + 20)])
+            }
+            let planner = ScriptedPlanner([step("type", id: 0, text: "show")])
+            _ = run(planner, tools, picks: nil, after: before)
+            let shown = planner.prompts[1]
+            #expect(top == full.count - 20)
+            if prompt != "$" { #expect(shown.contains("only the last 20 lines") && tools.acted.count == 2) } else if count == 300 {
+                #expect(shown.contains("only the last 100 lines") && shown.contains(text.suffix(100).joined(separator: "\n")))
+            } else {
+                #expect(shown.contains("\"" + full.dropFirst(2).joined(separator: "\n") + "\"") && !shown.contains("only the last"))
+            }
+        }
+    }
+
+    @Test("Steps that can't be carried out are never left out without a word")
+    func droppedSteps() {
+        let reply = #"{"action": "click", "id": 0, "target": "Catalogue button", "then": [{"action": "click", "id": 1}, {"action": "click", "id": 99}, {"action": "click", "id": 0}]}"#
+        let planner = ScriptedPlanner([reply])
+        _ = run(planner, FakeTools(shop), picks: "Catalogue")
+        #expect(planner.prompts[1].contains("NOT DONE: the last 2 of those steps") && planner.prompts[1].contains("[99]"))
     }
 
     @Test("Nothing is typed into a terminal that was open before, and nobody is asked about it")
@@ -444,6 +496,41 @@ struct OpenAgentTests {
             let outcome = run(ScriptedPlanner([step("type", id: 0, text: "at eleven")]), tools, picks: nil, person: person, after: before)
             #expect(person.asked.count == questions, "\(said): \(person.asked) \(tools.acted) \(outcome)")
         }
+    }
+
+    @Test("The next request hears that one was cut off, or failed, but not after one that went well")
+    func leftovers() {
+        for (steps, news) in [([step("click", id: 0, target: "Catalogue button")], ""), ([step("ask", text: "which?")], "ended without being finished: which?")] {
+            var after = Conversation()
+            _ = run(ScriptedPlanner(steps), FakeTools(shop), picks: "Catalogue", remember: { after = $0 })
+            #expect(news.isEmpty ? after.news.isEmpty : after.news.count == 1 && after.news[0].contains(news))
+        }
+    }
+
+    @Test("A window that comes up while it plans is looked at, and nothing goes to it unseen")
+    func lateWindow() {
+        let tools = FakeTools(shop), planner = ScriptedPlanner([step("click", id: 0, target: "Catalogue button"), step("click", id: 0, target: "Catalogue button")])
+        var plans = 0
+        planner.onPlan = { _ in
+            plans += 1
+            if plans == 1 { tools.window = (id: 7, pid: 4242, app: "org.example.Viewer.desktop", title: "A picture") }
+        }
+        var actedBefore: [Int] = []
+        tools.onAct = { _, _ in actedBefore.append(plans) }
+        #expect(run(planner, tools, picks: "Catalogue") == .answered("all done"))
+        #expect(planner.prompts[1].contains("NOT DONE") && planner.prompts[1].contains("A picture") && actedBefore == [2])
+    }
+
+    @Test("A long text goes out in pieces, whole and in order")
+    func longText() {
+        let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        var before = Conversation()
+        before.terminals = [1]
+        let text = "echo " + (0..<450).map { String($0 % 10) }.joined()
+        _ = run(ScriptedPlanner([step("type", id: 0, text: text)]), tools, picks: nil, after: before)
+        let typed = tools.calls.filter { $0.tool == "type_text" }.compactMap { $0.arguments.get("text")?.stringValue }
+        #expect(typed.count == 3 && typed.joined() == text)
     }
 
     @Test("A sum is typed, not clicked together")
@@ -915,6 +1002,8 @@ struct OpenAgentTests {
         for keys in ["Ctrl+Alt+T", "Alt+F2", "Alt+Tab", "Ctrl+Alt+Delete"] { #expect(linuxCombo(keys) == nil) }
         #expect(linuxCombo("Ctrl+Shift+T")?.keys == "shift+ctrl+t")
         #expect(linuxCombo("Enter")?.key == "return" && linuxCombo("F5")?.key == "f5" && linuxCombo("Ctrl++")?.key == "+")
+        for name in ["Page Down", "Page_Down", "PageDown", "PgDn", "page-down"] { #expect(linuxCombo("Ctrl+\(name)").map(linuxKeys) == "Ctrl+Page_Down") }
+        #expect(linuxCombo("Ctrl+-")?.key == "-")
         #expect(linuxCombo("Super+L") == nil && linuxCombo("Ctrl") == nil && linuxCombo("") == nil && linuxCombo("hello") == nil)
     }
 

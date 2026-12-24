@@ -5,9 +5,10 @@ import GLib from 'gi://GLib';
 const SKYFALL = `${GLib.get_home_dir()}/.local/bin/skyfall`;
 
 export class Run {
-    // `heard` gets every event; the last one is always {event: 'end', ...}.
+    // `heard` gets every event; the last one is {event: 'end', ...}, except
+    // that {event: 'learned', ...} may still follow.
     constructor(request, goesOn, heard) {
-        this._heard = heard;
+        this._heard = this._after = heard;
         this._process = Gio.Subprocess.new([SKYFALL, '--bar'],
             Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
         this._input = this._process.get_stdin_pipe();
@@ -57,6 +58,8 @@ export class Run {
                 const event = JSON.parse(line);
                 if (event.event === 'end')
                     this._end(event);
+                else if (event.event === 'learned')
+                    this._after?.(event);
                 else if (this._heard)
                     this._heard(event);
             } catch (error) {
@@ -74,6 +77,7 @@ export class Run {
 
     // At once, whatever it is doing.
     stop() {
+        this._after = null;
         this._process.send_signal(15);
     }
 }

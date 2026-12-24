@@ -468,8 +468,9 @@ skyfall-linux stop                           # end it now, from anywhere
 ```
 
 It does not guess: it never clicks on a pick below 0.9 or a control that is gone
-or not unique, and it stops at password and permission prompts, when another app
-comes to the front, and when the model server is gone. Risky steps wait for a typed "yes".
+or not unique, and it stops at password and permission prompts and when the model
+server is gone. When another app comes to the front, it looks again before it does
+anything. Risky steps wait for a typed "yes".
 
 By default the model plans every step: it sees the request, what was done so far
 and the front window as text, and proposes one step (click, double or right
@@ -489,6 +490,12 @@ another way. `--rules` uses the word rules of `NextStep.swift` instead.
 - `SKYFALL_PLANNER_ENDPOINT` (with `SKYFALL_PLANNER_MODEL` and
   `SKYFALL_PLANNER_API_KEY`) sends planning to another server, under the same
   loopback-only rule. That server sees the text of your windows.
+- It remembers up to 20 things between requests, in `~/.config/skyfall/memory`:
+  what you ask it to ("remember that ...", "forget that ..."), and quirks of
+  apps that cost it several steps. One line each; edit or delete them as you
+  like. It says what it added. What to keep is decided from your words and from
+  a log without the texts on the screen, so that no page or mail has a say.
+  `SKYFALL_MEMORY=off` switches it off; benchmarks need that, or an empty file.
 - Pointer clicks need a display scale of 100%.
 
 `scripts/test_linux.sh` builds and tests the core and this agent. `Package.swift`

@@ -175,11 +175,13 @@ export default class SkyfallExtension extends Extension {
             Gio.AppInfo.launch_default_for_uri(logs.get_uri(), null);
         });
         menu.addAction('Edit all settings', () => Gio.AppInfo.launch_default_for_uri(Settings.FILE.get_uri(), null));
+        const memory = menu.addAction('What it remembers', () => Gio.AppInfo.launch_default_for_uri(Settings.MEMORY.get_uri(), null));
         const check = menu.addAction('Check the setup', () => this._bar.show('Check the setup', [SKYFALL, 'check']));
         menu.connect('open-state-changed', (_menu, open) => {
             if (!open)
                 return;
             switches.forEach(update => update());
+            memory.visible = Settings.MEMORY.query_exists(null);
             stop.visible = this._bar.isWorking;
             fresh.visible = check.visible = !this._bar.isWorking;
         });

@@ -29,15 +29,19 @@ extension Agent {
     /// `answer` gets the person's reply to a question; nil when nobody is
     /// there. `conversation` is what went before; it is kept up to date in
     /// `remember` all the time, since a run may be ended at any moment.
+    /// `memory` is what it knows for longer than that.
     public func run(
         _ request: String, planner: any PlannerModel, after conversation: Conversation = Conversation(), inbox: Inbox = Inbox(),
-        remember: (Conversation) -> Void = { _ in }, answer: (String) -> String?
+        memory: Memory? = nil, remember: (Conversation) -> Void = { _ in }, answer: (String) -> String?
     ) -> Outcome {
         var latest = conversation
-        let outcome = work(request, planner: planner, after: conversation, inbox: inbox, remember: { latest = $0; remember($0) }, answer: answer)
-        if case .stopped(let reason) = outcome { latest.news.append("That request ended without being finished: \(reason)") }
+        let outcome = work(request, planner: planner, after: conversation, inbox: inbox, memory: memory, remember: { latest = $0; remember($0) }, answer: answer)
+        // Until here it stood for being cut off in the middle of a step.
+        latest.news = if case .stopped(let reason) = outcome { ["That request ended without being finished: \(reason)"] } else { [] }
         remember(latest)
-        return outcome
+        // Who said something meanwhile does not wait for this.
+        guard let memory, options.live, !inbox.hasWords else { return outcome }
+        return memory.heed(outcome, planner: planner)
     }
 
     /// Whether these clicks write something, such as a sum, on buttons for
@@ -53,7 +57,7 @@ extension Agent {
     }
 
     private func work(
-        _ request: String, planner: any PlannerModel, after conversation: Conversation, inbox: Inbox,
+        _ request: String, planner: any PlannerModel, after conversation: Conversation, inbox: Inbox, memory: Memory?,
         remember: (Conversation) -> Void, answer: (String) -> String?
     ) -> Outcome {
         do {
@@ -66,6 +70,7 @@ extension Agent {
             /// What happened since the planner was last asked.
             var history = conversation.news
                 + [past.isEmpty ? PlannerPrompt.opening(goal: goal, apps: apps.map(\.name)) : PlannerPrompt.next(goal: goal)]
+                + (memory?.begin(goal, after: past) ?? [])
             func keep(_ news: [String]) {
                 var now = Conversation()
                 (now.past, now.notes, now.news, now.terminals) = (past, notes, news, desktop.ours)
@@ -134,8 +139,6 @@ extension Agent {
                 guard let name = names.mixedUp(in: text), doubted.insert(name.said).inserted else { return nil }
                 return "you wrote \"\(name.said)\", which was nowhere on the screens; \"\(name.seen.joined(separator: "\", \""))\" was. Correct it, or repeat the step if you are sure"
             }
-            /// Apps this run opened. One of them may come up late.
-            var opened: Set<String> = []
             /// Steps the planner decided ahead, each with the control it is about.
             var queue: [(step: Proposal, element: Element?)] = []
             /// The first step of such a row, and the screen before it.
@@ -161,6 +164,7 @@ extension Agent {
                     let said = words.joined(separator: "\n")
                     log("   you said: \(said)")
                     history.append(PlannerPrompt.interrupted(said) + dropQueue())
+                    history += memory?.hear(said) ?? []
                     goal += "\", and since then: \"\(said)"
                     names.learn(said)
                     // What was agreed to or did not work before may be different now.
@@ -226,9 +230,12 @@ extension Agent {
                     if !step.thought.isEmpty { log("   \(step.thought)") }
                     if !step.note.isEmpty, !notes.contains(step.note) { notes.append(step.note) }
                     keep(["The person stopped you during that step. All of it, a part or nothing may have been done"])
-                    for next in step.then {
+                    for (index, next) in step.then.enumerated() {
                         let id = next.id ?? -1
-                        guard id < 0 || screen.elements.indices.contains(id) else { break }
+                        guard id < 0 || screen.elements.indices.contains(id) else {
+                            history.append("NOT DONE: the last \(step.then.count - index) of those steps, since there is no [\(id)] in that list")
+                            break
+                        }
                         queue.append((next, id < 0 ? nil : screen.elements[id]))
                     }
                     let clicks = [(step.kind, step.id)] + queue.map { ($0.step.kind, $0.step.id) }
@@ -259,6 +266,7 @@ extension Agent {
                         return .stopped(step.text)
                     }
                     history.append("asked \"\(step.text)\", the person said \"\(reply)\"")
+                    history += memory?.hear(reply) ?? []
                     names.learn(reply)
                     screen = try look()
                     continue
@@ -283,6 +291,7 @@ extension Agent {
                         if try screen.state != before.state || desktop.windowTitles() != windows { break }
                     }
                     history.append(screen.state == before.state ? "waited, nothing changed" : "waited")
+                    memory?.note(nil, step, on: before, screen.state == before.state ? .nothing : .worked)
                     continue
                 default: break
                 }
@@ -305,17 +314,19 @@ extension Agent {
                 }
                 let shell = step.id.flatMap { screen.elements.indices.contains($0) ? screen.elements[$0] : nil }?.node?.isTerminal == true
                 if [.type, .add].contains(step.kind), shell {
-                    // What a command puts out decides what comes next.
-                    queue = []
-                    // A line at a time, and none waits half typed.
+                    // None waits half typed.
                     (step.kind, step.submit) = (.type, true)
                     while step.text.last?.isNewline == true { step.text.removeLast() }
                     let denied = isDeniedTypedText(step.text)
-                    if denied || step.text.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) {
+                    if denied || step.text.unicodeScalars.contains(where: { $0.value < 32 && $0 != "\n" || $0.value == 127 }) {
                         try reject(denied ? "I don't run commands with sudo or that wipe things"
-                            : "a terminal takes one line at a time: put it all on one line, or send the lines one by one", orStop: "I won't type that command.")
+                            : "a shell takes a tab or another control character for a key: write it another way, such as with printf", orStop: "I won't type that command.")
                         continue
                     }
+                }
+                if [.type, .add].contains(step.kind), Memory.isNamed(in: step.text) {
+                    try reject("what you remember is only for the person to change: they can say so, or edit that file", orStop: "I don't touch my own memory.")
+                    continue
                 }
                 if [.type, .add].contains(step.kind), let why = doubt(step.text) {
                     try reject(why, orStop: "I can't find a next step that works.")
@@ -326,7 +337,8 @@ extension Agent {
                     continue
                 }
                 guard let action = try plannedAction(step, on: screen, apps: apps) else {
-                    let what = step.kind == .open ? "no app called \"\(step.text)\"" : "\(step.kind.rawValue) \"\(step.target)\(step.text)\" does not fit the list"
+                    let what = step.kind == .open ? "no app called \"\(step.text)\""
+                        : step.kind == .press ? "\"\(step.text)\" is no key or shortcut that you can press" : "\(step.kind.rawValue) \"\(step.target)\(step.text)\" does not fit the list"
                     try reject(what, orStop: "I can't find a next step that works.")
                     continue
                 }
@@ -391,14 +403,11 @@ extension Agent {
                 inbox.waitWhilePaused()
                 let now = try look()
                 let closed = now.pid != screen.pid && screen.windowId != 0 && !desktop.isWindowOpen(screen.windowId)
-                guard now.pid == screen.pid || closed || opened.contains(DesktopEntries.bareId(now.appId)) else {
-                    // The person may have taken over.
-                    return .stopped("Another app came to the front.")
-                }
                 /// Why the step no longer fits what is there now.
                 var stale: String?
                 var current = action
                 if now.windowId != screen.windowId {
+                    // One that it opened and that took a while, or the person's doing. Either way the step was not meant for it.
                     stale = closed ? "that window closed" : "another window is in front now"
                 } else if case .clickPoint = action, now.state != screen.state {
                     stale = "the screen changed since the picture was taken"
@@ -418,7 +427,6 @@ extension Agent {
                         agreed[asked] = nil
                         if !follows { taken[began.key + screen.state, default: 0] += 1 }
                         if case .open(let app) = current {
-                            opened.insert(DesktopEntries.bareId(app.bundleId))
                             try desktop.open(app, listed: step.text)
                         } else {
                             try performOpen(current, step.kind, submit: step.submit, on: now)
@@ -443,6 +451,7 @@ extension Agent {
                     failed += 1
                     guard failed <= Self.maxFailed else { return .stopped("Too many steps failed, the last with: \(error)") }
                     log("   failed: \(error)")
+                    memory?.note(current, step, on: now, .failed)
                     history.append("FAILED: \(done): \(error)\(dropQueue())")
                     unclear.insert(done)
                     stumbled = true
@@ -457,6 +466,7 @@ extension Agent {
                     Thread.sleep(forTimeInterval: options.settle / 2)
                     let next = try look()
                     history.append("\(steps). \(done)")
+                    memory?.note(current, step, on: now, .worked)
                     if next.windowId == now.windowId, !next.busy { screen = next; continue }
                     screen = try settled(after: now, mayLeave: true)
                     if screen.windowId != now.windowId {
@@ -465,11 +475,15 @@ extension Agent {
                     continue
                 }
                 screen = try settled(after: now, mayLeave: true)
+                if shell, step.kind == .type, screen.windowId == now.windowId {
+                    do { screen = try desktop.readBack(screen, to: step.text, after: now) } catch let stop as HardStop { throw stop } catch {}
+                }
                 var outcome = "\(steps). \(done)"
                 if case .open(let app) = current, DesktopEntries.bareId(screen.appId) != DesktopEntries.bareId(app.bundleId) || screen.isOwn {
                     // Not futile: opening it again may be what it takes.
                     outcome += " -> a window came up and closed again, so it may still be starting: wait, then open it again"
                     history.append(outcome)
+                    memory?.note(current, step, on: now, .closed)
                     continue
                 }
                 if screen.windowId != now.windowId {
@@ -484,6 +498,7 @@ extension Agent {
                 }
                 if screen.state != (follows ? began.state : now.state) { futile = [] }
                 history.append(outcome)
+                memory?.note(current, step, on: now, stumbled ? .nothing : .worked)
             }
         } catch {
             return .stopped("\(error)")
@@ -748,11 +763,13 @@ func linuxCombo(_ text: String) -> KeyCombo? {
     let keys = [
         "enter": "return", "return": "return", "esc": "escape", "escape": "escape", "backspace": "delete",
         "delete": "del", "del": "del", "space": "space", "tab": "tab", "up": "up", "down": "down", "left": "left",
-        "right": "right", "home": "home", "end": "end", "pageup": "pageup", "page up": "pageup",
-        "pagedown": "pagedown", "page down": "pagedown",
+        "right": "right", "home": "home", "end": "end", "pageup": "pageup", "pgup": "pageup",
+        "pagedown": "pagedown", "pgdown": "pagedown", "pgdn": "pagedown",
     ]
+    // "Page Down", "Page_Down" and "page-down" are the same key.
+    let plain = key.count > 1 ? key.filter { !" _-".contains($0) } : key
     let isFunctionKey = key.first == "f" && Int(key.dropFirst()).map { (1...12).contains($0) } == true
-    guard let name = keys[key] ?? (key.count == 1 || isFunctionKey ? key : nil) else { return nil }
+    guard let name = keys[plain] ?? (key.count == 1 || isFunctionKey ? key : nil) else { return nil }
     return KeyCombo(modifiers: modifiers.compactMap { $0 }, key: name)
 }
 

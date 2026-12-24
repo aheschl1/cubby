@@ -243,11 +243,14 @@ do {
         say("\(question)\n> ", terminator: "")
         return readLine()
     }
+    let memory = environment["SKYFALL_MEMORY"] == "off" ? nil : settingsFolder.map {
+        Memory(file: $0.appendingPathComponent("memory"), cancel: { openAIModels.withLock { $0.forEach { $0.cancel() } } })
+    }
     var outcome: Outcome
     while true {
         if let planner = watched ?? planner, !rules {
             outcome = agent.run(
-                request, planner: planner, after: conversation, inbox: inbox,
+                request, planner: planner, after: conversation, inbox: inbox, memory: memory,
                 remember: {
                     conversation = $0
                     if options.live, bar != nil || continues, let conversationFile { conversation.save(to: conversationFile) }
@@ -260,6 +263,13 @@ do {
         guard !words.isEmpty else { break }
         request = words.joined(separator: "\n")
     }
+    func learnQuirks() {
+        guard let memory, let planner = watched ?? planner else { return }
+        let news = memory.learnQuirks(from: outcome, planner: planner)
+        guard !news.isEmpty else { return }
+        if let bar { bar.send("learned", [("text", .string(news.joined(separator: "\n")))]) } else { say(news.joined(separator: "\n")) }
+        log?.write(news.joined(separator: "\n"))
+    }
     if let bar {
         let (how, text) = switch outcome {
         case .finished: ("finished", "")
@@ -270,12 +280,17 @@ do {
         tools.close()
         reader.close()
         log?.write("\(how): \(text)")
+        // The next request need not wait for the rest.
+        flock(lock, LOCK_UN)
         bar.send("end", [("how", .string(how)), ("text", .string(text))])
+        learnQuirks()
         _exit(0)
     } else {
         switch outcome {
         case .finished: say("Finished.")
-        case .answered(let answer): say("Finished: \(answer)")
+        case .answered(let answer):
+            say("Finished: \(answer)")
+            learnQuirks()
         case .preview(let step): say("Next step (preview, nothing done): \(step)")
         case .stopped(let reason):
             say("Stopped: \(reason)")

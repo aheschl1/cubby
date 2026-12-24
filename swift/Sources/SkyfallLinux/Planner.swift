@@ -106,8 +106,10 @@ enum PlannerPrompt {
             charts, drawings, puzzles, layout. Names and values are more exact in the list.
             """ : "") + (terminal ? """
 
-            - A terminal is for what the goal needs a command for. "type" puts one command line into its text area, which \
-            always runs it; the output is in the text area on the next screen. Never use sudo.
+            - A terminal is for what the goal needs a command for. "type" puts command lines into its text area and always \
+            runs them, one after the other without a look in between, also after one that failed; a script goes in whole, as a \
+            here-document. The output is in the text area on the next screen. What may ask you something, or decides what \
+            comes next, goes last. Never use sudo.
             """ : "\n- Terminals are off limits.")
     }
 
@@ -170,6 +172,7 @@ enum PlannerPrompt {
         "AXSlider": "slider", "AXImage": "image", "AXRow": "row", "AXCell": "item", "AXTextField": "field",
         "AXTextArea": "text area", "AXSecureTextField": "password field",
     ]
+    static func kind(_ role: String) -> String { roles[role] ?? "control" }
     static let maxLines = 200
     /// As many as this when they are all in view.
     static let maxInView = 300
@@ -206,7 +209,7 @@ enum PlannerPrompt {
             var line = "[\(index)] \(roles[element.role] ?? "control") \"\(element.label)\""
             if let value = node?.value { line += value.isEmpty ? " (empty)" : " = \"\(value)\"" }
             // A terminal offers no more than what fits in its window.
-            if node?.isTerminal == true, let rows = node?.value?.split(separator: "\n", omittingEmptySubsequences: false).count, rows >= 15 {
+            if node?.isTerminal == true, node?.isWhole == false, let rows = node?.value?.split(separator: "\n", omittingEmptySubsequences: false).count, rows >= 15 {
                 line += " (only the last \(rows) lines fit; what came before is gone. For more, write the output to a file and read it in parts)"
             }
             if let range = node?.range { line += " (from \(range))" }

@@ -71,7 +71,7 @@ export class Bar {
         // 'asked' once it was told to wait for the person, 'held' once it does.
         this._hold = null;
         this._phase = 'thinking';
-        this._result = null;
+        this._result = this._last = null;
         this._peekId = 0;
         this._isShut = this._speaks = false;
         // The actors of the items, and where the steps of now go.
@@ -762,7 +762,9 @@ export class Bar {
         this._steps = 0;
         this._since = GLib.get_monotonic_time();
         try {
-            this._run = new Run(text, goesOn, event => this._heard(event));
+            // It may still be thinking about what it learned.
+            this._last?.stop();
+            this._run = this._last = new Run(text, goesOn, event => this._heard(event));
         } catch (error) {
             this._end({how: 'failed', text: error.message});
             return;
@@ -794,6 +796,7 @@ export class Bar {
             this._clear(event.what);
             this._run?.send({cleared: true});
             break;
+        case 'learned': this._add('note', event.text); break;
         case 'ask': this._ask(event); break;
         case 'end': this._end(event); break;
         }

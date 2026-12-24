@@ -3,6 +3,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 export const FILE = Gio.File.new_for_path(`${GLib.get_user_config_dir()}/skyfall/settings`);
+// What it remembers between requests, for the person to read and change.
+export const MEMORY = FILE.get_parent().get_child('memory');
 
 function text() {
     try {

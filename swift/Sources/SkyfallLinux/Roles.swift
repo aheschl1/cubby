@@ -26,6 +26,8 @@ public final class Node: ElementHandle, @unchecked Sendable {
     var keysOnly = false
     /// A shell's screen: what is typed there runs.
     var isTerminal = false
+    /// The text of a terminal begins with the last command, so nothing of its output is missing.
+    var isWhole = false
     /// A longer text than a label has room for.
     var fullText: String?
 

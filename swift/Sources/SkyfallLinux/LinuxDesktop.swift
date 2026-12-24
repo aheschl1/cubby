@@ -310,11 +310,60 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         try typeAtFocus(text.replacingOccurrences(of: "\t", with: "    "), on: screen, allowKeyboard: true, lineBreak: isLine ? "Enter" : "Shift+Enter")
     }
 
-    /// A command line and Enter, in the terminal that has the focus.
+    /// Command lines, each with Enter, in the terminal that has the focus.
     func typeCommand(_ line: String, on screen: Screen, allowKeyboard: Bool) throws {
         guard screen.focused?.node?.isTerminal == true else { throw SkyfallError("The terminal does not have the focus. Click into it first.") }
         try typeAtFocus(line + "\n", on: screen, allowKeyboard: allowKeyboard)
     }
+
+    static let maxPages = 4
+
+    /// The screen with all that the last command put out, also what went off
+    /// the top of the terminal: scrolled back to, a page at a time.
+    func readBack(_ screen: Screen, to command: String, after before: Screen) throws -> Screen {
+        func lines(_ screen: Screen) -> [String]? {
+            screen.focused?.node.flatMap { $0.isTerminal ? $0.value : nil }?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        }
+        // Wide ones go on in the next line.
+        let start = (command.split(separator: "\n").last ?? "").prefix(20)
+        func isStart(_ line: String) -> Bool { line.contains(start) }
+        // Without a new prompt it may still run, and would get the keys.
+        guard !start.isEmpty, var all = lines(screen), all.count >= 15, let mark = lines(before)?.last?.last, !mark.isLetter, !mark.isNumber,
+            all.last?.last == mark, !all.contains(where: isStart), let index = screen.elements.firstIndex(where: { $0.node?.ref == screen.focused?.node?.ref })
+        else { return screen }
+        let rows = all.count
+        func scroll(_ key: String) throws -> [String]? {
+            try act("press_key", [("key", .string(key))] + screen.window)
+            Thread.sleep(forTimeInterval: 0.1)
+            guard let next = try? read(), next.windowId == screen.windowId, let page = lines(next) else { return nil }
+            return page + Array(repeating: "", count: max(0, rows - page.count))
+        }
+        var page = try scroll("Shift+Page_Up")
+        if page == all { page = nil }
+        for count in 1...Self.maxPages {
+            guard let current = page else { break }
+            let isLast = count == Self.maxPages || current.contains(where: isStart)
+            page = try scroll("Shift+Page_Up")
+            var above = current[...]
+            if page == current {
+                // The top came before a whole page did, so some of it was there already.
+                page = nil
+                let shared = (1...rows).last { $0 <= all.count && Array(current.suffix($0)) == Array(all.prefix($0)) } ?? 0
+                above = current.dropLast(shared)
+            }
+            all = above + all
+            if isLast { break }
+        }
+        _ = try scroll("Shift+End")
+        if let first = all.lastIndex(where: isStart) {
+            all.removeFirst(first)
+            screen.elements[index].node?.isWhole = true
+        }
+        screen.elements[index].node?.value = all.joined(separator: "\n")
+        return screen
+    }
+
+    static let typedAtOnce = 200
 
     /// Keys for whatever has the focus, such as a cell of a sheet or a
     /// drawing. Line breaks and tabs are the keys themselves.
@@ -326,7 +375,12 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
             run = ""
         }
         for character in text {
-            guard character.isNewline || character == "\t" else { run.append(character); continue }
+            guard character.isNewline || character == "\t" else {
+                run.append(character)
+                // One call has a time limit, however long the text, and can't be interrupted.
+                if run.count == Self.typedAtOnce { try flush() }
+                continue
+            }
             try flush()
             try act("press_key", [("key", .string(character == "\t" ? "Tab" : lineBreak))] + screen.window)
         }
