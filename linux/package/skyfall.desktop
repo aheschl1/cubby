@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Computa
+Comment=Does things on this computer for you
+Exec=@HOME@/.local/bin/computa open
+Icon=computa
+Terminal=false
+Categories=Utility;
+Keywords=agent;assistant;ai;
+
+

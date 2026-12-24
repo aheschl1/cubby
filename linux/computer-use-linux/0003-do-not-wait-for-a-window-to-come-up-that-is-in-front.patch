@@ -1,0 +1,41 @@
+From 65420a68d8064bd734b47c8ba580c00716c3ebd2 Mon Sep 17 00:00:00 2001
+From: aheschl1 <aheschl1@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:33:47 -0600
+Subject: [PATCH 3/4] do not wait for a window to come up that is in front
+ already
+
+---
+ src/server.rs | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/server.rs b/src/server.rs
+index ea2202f..92cf27a 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -2251,7 +2251,10 @@ impl ComputerUseLinux {
+                 }
+             };
+             owner_target = focus_owner_target(focus.as_ref(), params.pid, params.window_id);
+-            tokio::time::sleep(Duration::from_millis(120)).await;
++            // It only has to come up when it was not in front already.
++            if !focus.as_ref().is_some_and(|focus| focus.requested_window.focused) {
++                tokio::time::sleep(Duration::from_millis(120)).await;
++            }
+             // Window-relative coordinates: translate by the window's top-left so
+             // the agent can click the pixel it saw in a window-cropped screenshot.
+             if params.relative == Some(true) {
+@@ -3051,7 +3054,10 @@ impl ComputerUseLinux {
+                 }
+             };
+             owner_target = focus_owner_target(focus.as_ref(), params.pid, params.window_id);
+-            tokio::time::sleep(Duration::from_millis(120)).await;
++            // It only has to come up when it was not in front already.
++            if !focus.as_ref().is_some_and(|focus| focus.requested_window.focused) {
++                tokio::time::sleep(Duration::from_millis(120)).await;
++            }
+             if params.relative == Some(true) {
+                 let Some(focus) = focus.as_ref() else {
+                     return Json(ActionOutput {
+-- 
+2.43.0
+

@@ -1,0 +1,35 @@
+#!/bin/bash
+# Gets what Computa needs to understand speech: 0.7 GB, from the projects' own pages, checked before use.
+set -eu
+V=$HOME/.local/lib/skyfall/voice; mkdir -p "$V"; cd "$V"
+fail() { echo "Voice is not installed: $*" >&2; exit 1; }
+[ "$(/usr/bin/python3 -c 'import sys; print(*sys.version_info[:2], sep=".")')" = 3.14 ] || fail "it needs Python 3.14, as in Ubuntu 26.04."
+/usr/bin/python3 -c 'import numpy' 2>/dev/null || sudo apt-get install -y -q python3-numpy
+sums='269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8  encoder.int8.onnx
+0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5  decoder.int8.onnx
+cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98  joiner.int8.onnx
+d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d  tokens.txt
+6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396  silero_vad_v5.onnx'
+wheels='2995513aec4686ff2f47b50550a08455120543bf7093abdf69c0dc2aa13da901  sherpa_onnx-2.0.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698  sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl'
+get() { # NAME URL SUM
+  sha256sum -c --status <<<"$3  $1" 2>/dev/null && return
+  echo "    $1"; curl -fL --progress-bar --retry 3 -C - -o "$1.part" "$2" || { rm -f "$1.part"; curl -fL --progress-bar --retry 3 -o "$1.part" "$2"; } || fail "$1 could not be downloaded. Run \"computa voice\" to try again."
+  sha256sum -c --status <<<"$3  $1.part" || { rm -f "$1.part"; fail "$1 is not the file it should be."; }
+  mv "$1.part" "$1"; }
+while read -r sum name; do case $name in
+  silero*) url=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$name;;
+  *) url=https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/$name;; esac
+  get "$name" "$url" "$sum"; done <<<"$sums"
+if ! [ -f python/done ]; then
+  rm -rf python; mkdir python
+  while read -r sum name; do
+    project=${name%%-*}; url=$(curl -fsSL "https://pypi.org/pypi/${project//_/-}/2.0.4/json" | /usr/bin/python3 -I -c 'import json,sys; print(next(f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"] == sys.argv[1]))' "$name") || fail "$name was not found."
+    get "$name" "$url" "$sum"; /usr/bin/python3 -I -m zipfile -e "$name" python; rm "$name"; done <<<"$wheels"
+  touch python/done
+fi
+cat > NOTICE <<'S'
+Speech recognition: Parakeet TDT 0.6B v3 by NVIDIA, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/),
+converted to int8 ONNX for sherpa-onnx (Apache 2.0, k2-fsa). Silero VAD (MIT).
+S
+echo "Voice is ready."

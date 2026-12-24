@@ -1,4 +1,4 @@
-// Skyfall's own workspace: a hidden desktop on which it works, seen from the
+// Computa's own workspace: a hidden desktop on which it works, seen from the
 // person's in a window that fills a workspace. There they can watch and take
 // over. See ../own-desktop.
 import Gio from 'gi://Gio';
@@ -6,7 +6,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const SKYFALL = `${GLib.get_home_dir()}/.local/bin/skyfall`;
+const SKYFALL = `${GLib.get_home_dir()}/.local/bin/computa`;
 // It is there as long as that desktop is.
 const SIGN = Gio.File.new_for_path(`${GLib.get_user_runtime_dir()}/skyfall-desktop/id`);
 // The bar of the window, and the most that is worth the work of drawing it.
@@ -40,7 +40,7 @@ export class OwnDesktop {
     get isRunning() { return SIGN.query_exists(null); }
     get isInView() { return !!this._window?.get_workspace()?.active; }
 
-    // As long as Skyfall works there, closing the window only ends the view.
+    // As long as Computa works there, closing the window only ends the view.
     set isWorking(isWorking) {
         this._isWorking = isWorking;
         this._tell(isWorking ? 'working' : 'done');
@@ -101,7 +101,7 @@ export class OwnDesktop {
         to?.activate(global.get_current_time());
     }
 
-    // Skyfall begins to work there. Once for each such desktop: who closed the
+    // Computa begins to work there. Once for each such desktop: who closed the
     // window does not want it back with the next request.
     begin() {
         this.isWorking = true;
@@ -160,7 +160,7 @@ export class OwnDesktop {
                 this._viewer = null;
                 this._take(false);
                 if (this._isWanted && this.isRunning)
-                    this._failed('My workspace can’t be shown. To see why, run in a terminal: skyfall desktop watch');
+                    this._failed('My workspace can’t be shown. To see why, run in a terminal: computa desktop watch');
                 this._isWanted = false;
                 return;
             }
@@ -180,7 +180,7 @@ export class OwnDesktop {
         this._changed();
     }
 
-    // The person closed the window. Once Skyfall is done there, that ends the
+    // The person closed the window. Once Computa is done there, that ends the
     // desktop too, unless something asks whether to save it.
     _close() {
         if (this._isWorking) {

@@ -1,0 +1,30 @@
+#!/bin/bash
+# Chrome, Discord and other apps built on Chromium keep their contents from accessibility tools unless
+# they are started with an option. This gives them launchers of your own that carry it.
+#   readable-apps          make or renew them, and say which
+#   readable-apps --undo   take them away again
+D=${XDG_DATA_HOME:-$HOME/.local/share}/applications; MARK='X-Computa=readable'
+mkdir -p "$D"; grep -lsx "$MARK" "$D"/*.desktop | while read -r f; do rm -f "$f"; done
+[ "${1:-}" = --undo ] && exit 0
+# VS Code and its kin change their editor when they think that a screen reader is there.
+skip='^(code|code-insiders|codium|cursor|windsurf)$'
+chromium() { # the program: is it one of them?
+  local real dir name; name=$(basename "$1"); [[ $name =~ $skip ]] && return 1
+  real=$(readlink -f "$(command -v "$1")") || return 1; dir=$(dirname "$real")
+  [ -e "$dir/chrome_100_percent.pak" ] && return 0
+  [[ $name =~ ^discord ]] && return 0  # fetches the rest of itself later
+  [[ $1 == /snap/bin/* ]] && [ -n "$(find -L "/snap/${name%%.*}/current" -maxdepth 5 -name chrome_100_percent.pak -print -quit 2>/dev/null)" ]
+}
+IFS=: read -ra dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
+for dir in "${dirs[@]}"; do for f in "$dir"/applications/*.desktop; do
+  new=$D/$(basename "$f"); [ -e "$f" ] && [ ! -e "$new" ] || continue
+  # The program is the first word that is neither env nor a setting for it.
+  prog=$(sed -n 's/^Exec=//p' "$f" | head -1 | tr ' ' '\n' | grep -vxE 'env|[A-Za-z_]+=.*' | head -1 | tr -d '"')
+  [ -n "$prog" ] && chromium "$prog" || continue
+  awk -v prog="$prog" -v mark="$MARK" '
+    /^Exec=/ { n = index($0, prog); if (!n) { print; next } q = substr($0, n + length(prog), 1) == "\"" ? 1 : 0
+      print "Exec=env ACCESSIBILITY_ENABLED=1 " substr($0, 6, n + length(prog) + q - 6) " --force-renderer-accessibility" substr($0, n + length(prog) + q); next }
+    /^DBusActivatable=/ { next }
+    { print } /^\[Desktop Entry\]/ { print mark }' "$f" > "$new"
+  sed -n 's/^Name=//p' "$new" | head -1
+done; done | sort -u | paste -sd, | sed 's/,/, /g'

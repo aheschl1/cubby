@@ -19,7 +19,7 @@ const KEYS = [Clutter.EventType.KEY_PRESS, Clutter.EventType.KEY_RELEASE];
 const PRESSES = [Clutter.EventType.BUTTON_PRESS, Clutter.EventType.BUTTON_RELEASE,
     Clutter.EventType.TOUCH_BEGIN, Clutter.EventType.TOUCH_END, Clutter.EventType.SCROLL];
 
-// Skyfall can't use its own controls. Keys only count while it may be typing:
+// Computa can't use its own controls. Keys only count while it may be typing:
 // input methods send theirs without a device, too.
 export function onlyPerson(actor, isRunning) {
     actor.connect('captured-event', (_actor, event) => {

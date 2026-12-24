@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
-"""Shows Skyfall's own workspace in a window, and lets the person take over there: watch.py BUS [bar]
+"""Shows Computa's own workspace in a window, and lets the person take over there: watch.py BUS [bar]
 
 The picture comes from that desktop's compositor, by way of PipeWire. Mouse and keys go there only while "Take over" is on;
-then "taken" is written, and "given back" afterwards, so that whoever started this can have Skyfall wait. The bar also gets
-"close" instead of an end, and says when Skyfall is "working" there or "done", "give back", and "unsaved" when something there
+then "taken" is written, and "given back" afterwards, so that whoever started this can have Computa wait. The bar also gets
+"close" instead of an end, and says when Computa is "working" there or "done", "give back", and "unsaved" when something there
 kept it from closing."""
 import os
 import sys
@@ -66,14 +66,14 @@ class Desktop:
 
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, desktop, bar):
-        super().__init__(application=app, title="Skyfall’s workspace", default_width=760, default_height=520)
+        super().__init__(application=app, title="Computa’s workspace", default_width=760, default_height=520)
         self.desktop, self.bar, self.size, self.pipeline = desktop, bar, (0, 0), None
         self.working, self.closing, self.due, self.last = True, False, False, 0
         self.no_pointer = Gdk.Cursor.new_from_name("none")
         self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True, focusable=True, hexpand=True, vexpand=True,
-                                   alternative_text="The picture of Skyfall’s workspace", css_classes=["workspace"])
+                                   alternative_text="The picture of Computa’s workspace", css_classes=["workspace"])
         self.set_child(self.picture)
-        self.taken = Gtk.ToggleButton(label="Take over", tooltip_text="Use the mouse and keys here. Skyfall waits meanwhile")
+        self.taken = Gtk.ToggleButton(label="Take over", tooltip_text="Use the mouse and keys here. Computa waits meanwhile")
         self.taken.connect("toggled", self.take)
         # What cannot be told from the picture: whose hands it is in.
         self.told = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, accessible_role=Gtk.AccessibleRole.STATUS)
@@ -112,8 +112,8 @@ class Window(Gtk.ApplicationWindow):
     def tell(self):
         using = self.taken.get_active()
         self.taken.set_label("Give back" if using else "Take over")
-        if using: text = "Not saved yet. Answer here, then it closes." if self.closing else "You have the mouse and keys." + " Skyfall waits." * self.working
-        else: text = "You are only watching." if self.working else "Skyfall is done here."
+        if using: text = "Not saved yet. Answer here, then it closes." if self.closing else "You have the mouse and keys." + " Computa waits." * self.working
+        else: text = "You are only watching." if self.working else "Computa is done here."
         self.told.set_label(text)
 
     def close_asked(self, _):
@@ -174,7 +174,7 @@ class Window(Gtk.ApplicationWindow):
     def take(self, button):
         using = button.get_active()
         self.desktop.release()
-        # Skyfall goes on with the windows as they are.
+        # Computa goes on with the windows as they are.
         if not using: self.desktop.ask("Overview", GLib.Variant("(b)", (False,)))
         print("taken" if using else "given back", flush=True)
         self.all.set_visible(using)
@@ -220,7 +220,7 @@ def activate(app):
     try:
         desktop = Desktop(sys.argv[1])
     except GLib.Error:
-        print("Skyfall’s workspace is not open.", file=sys.stderr)
+        print("Computa’s workspace is not open.", file=sys.stderr)
         return app.quit()
     desktop.bus.set_exit_on_close(False)
     desktop.bus.connect("closed", lambda *_: app.quit())

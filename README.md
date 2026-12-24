@@ -1,557 +1,59 @@
-<p align="center">
-  <img src="docs/images/app-icon.png" alt="Skyfall app icon" width="112">
-</p>
+<p align="center"><img src="linux/package/computa.svg" width="88" alt=""></p>
+<h1 align="center">Computa</h1>
+<p align="center"><b>Tell your Ubuntu desktop what to do. It does it.</b><br>Your own model, your own server.</p>
 
-<h1 align="center">Skyfall</h1>
+<p align="center"><img src="docs/demo/form.gif" width="800" alt="Computa fills in a booking form with seven fields"></p>
+<p align="center"><sub>Seven fields, one model reply. 6.4 s from Enter to answer.</sub></p>
 
-<p align="center">
-  <strong>A local-first computer-use agent for macOS.</strong><br>
-  Tell your Mac what to do. Skyfall reads the screen, plans locally, and shows you the next action.
-</p>
+| <img src="docs/demo/dark.gif" alt="Computa switches the desktop to dark mode"> | <img src="docs/demo/calculator.gif" alt="Computa works out a percentage in the calculator"> |
+|:--:|:--:|
+| "switch to dark mode in the settings" · 6.6 s | "what is 17.5 percent of 2480?" · 6.9 s |
 
-<p align="center">
-  <a href="https://github.com/PycKamil/skyfall/releases/latest"><strong>Download for macOS</strong></a><br>
-  <sub>Alpha · Apple silicon · macOS 27 or later · downloads a 3.2 GB model during setup</sub>
-</p>
+<p align="center"><sub>Real time, not sped up. Muse Glimmer 1.5 30B on one RTX 3090.</sub></p>
 
-<p align="center">
-  <img src="docs/images/ui-demo.gif" alt="Skyfall reading a request, finding the files, and asking before creating the Finance folder" width="900">
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%2027+-111827?style=flat-square" alt="macOS 27 and later">
-  <img src="https://img.shields.io/badge/language-Swift%206-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6">
-  <img src="https://img.shields.io/badge/inference-on--device-16875b?style=flat-square" alt="On-device inference">
-  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-52606d?style=flat-square" alt="MIT or Apache 2.0 license">
-</p>
-
-<p align="center">
-  <a href="#building-and-running">Build it</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#the-app">See the app</a> ·
-  <a href="#local-models">Local models</a> ·
-  <a href="#benchmarks">Benchmarks</a>
-</p>
+- **Reads the screen as text**, through accessibility. Screenshots only when needed.
+- **Many steps per reply.**
+- **Type or talk.** Correct it while it works.
+- **Works in the background**, on a workspace of its own.
+- **Asks first** before it sends, buys or deletes.
+- **Remembers** what you tell it to.
 
 > [!WARNING]
-> **Skyfall is alpha software.** It runs on nightly builds of
-> [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) and its Apple Core AI
-> support, not on a stable release. Expect bugs, wrong actions and breaking
-> changes. Skyfall clicks and types for real in the apps you allow, so choose
-> "Just Show Me" for anything you can't afford to lose. The exact versions are pinned in
-> [`config/runtime.lock`](config/runtime.lock).
+> Alpha. It really clicks, types and runs commands, and it makes mistakes. Read its questions before you say yes.
 
-Skyfall lives in the menu bar. Choose a window or page, speak or type a
-request, then review the proposed action. Planning and screen understanding
-run on the Apple Neural Engine through LiteRT-LM and Gemma 4 E2B; vision
-grounding helps with controls the accessibility tree cannot expose. Speech
-uses Parakeet TDT with Silero VAD, or Apple's SpeechAnalyzer.
+## Install
 
-| Private by default | Review before action | Voice or text |
-| --- | --- | --- |
-| Screen frames, prompts, transcripts, and logs stay on this Mac. | Asks before it acts in an app; irreversible actions always ask first. | Use the menu bar, with optional on-device speech input. |
-
-## Design goals
-
-- Run planning and screen understanding through models installed on this Mac;
-  reject hosted inference.
-- Keep screen frames, prompts, transcripts and action logs on the Mac.
-- Never call a hosted model API or accept a non-loopback inference endpoint.
-- Ask before acting: no mouse or keyboard event reaches an app the user has
-  not allowed, and only a physical click or a spoken yes allows one.
-- Keep a global stop shortcut, and confirm irreversible actions.
-
-Model downloads may use the internet. Once downloaded, inference is local, and
-Skyfall itself never sends model inputs to a hosted service.
-
-## How it works
-
-Everything below runs on your Mac. Each request is turned into one proposed
-action at a time; rules answer what they can before the model is asked:
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 320, "nodeSpacing": 30, "rankSpacing": 38}}}%%
-flowchart TD
-    request(["Request, typed or spoken<br/>Silero VAD + Parakeet"])
-    request --> screen["Read the screen: accessibility tree"]
-    screen --> rules["Instant rules, no model"]
-    rules -->|no match| router["Gemma router: what kind of step?<br/>Neural Engine"]
-    router -->|click| pick["Gemma picks the element<br/>Neural Engine"]
-    pick -->|not in the tree| vision["Gemma looks at a screenshot<br/>GPU vision encoder"]
-    rules -->|match| action(["Proposed action"])
-    router -->|press, type, scroll, open| action
-    pick -->|found and checked| action
-    vision --> action
-    router -->|answer, decline, ask| reply(["Reply to you"])
-```
-
-The first time it wants to act in an app, Skyfall asks: Allow Once, Always
-Allow or Just Show Me. When it may act, it performs the action, looks at the
-screen again and plans the next step until the request is finished:
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220, "nodeSpacing": 30, "rankSpacing": 40}}}%%
-flowchart LR
-    action(["Proposed action"]) -->|"just show me"| shown(["Shown only"])
-    action -->|"app allowed"| check["Check the target again,<br/>confirm if irreversible"]
-    check --> act["Click, type<br/>or press"]
-    act --> settle["Wait until the<br/>screen settles"]
-    settle -->|"something left:<br/>plan the next step"| action
-    settle -->|nothing left| done(["Done, or stopped<br/>with the reason"])
-```
-
-The details are in [Decision cascade](#decision-cascade) and
-[Model backend](#model-backend-in-process-litert-lm).
-
-## The app
-
-`scripts/build_app.sh --release` assembles and signs `build/Skyfall.app`: a
-menu-bar extra with two non-activating panels (a status bar above the Dock, an
-answer card above it; drag either panel to move the pair, double-click the
-wordmark to snap back), a settings window, and an onboarding window that walks
-a first-time user through:
-
-1. **Welcome** — what the agent is and what stays on the Mac.
-2. **Download** — the required Gemma 4 E2B Core AI model (~3.2 GB), then
-   choose the recommended Parakeet voice model (~500 MB) or skip voice for
-   now. Only selected files download; Settings › Models
-   downloads, resumes or removes each model later. Downloads use the URLs and SHA-256
-   hashes pinned in `config/models.lock`, with resume, checksum verification
-   and disk-space checks.
-3. **Prepare** — first-run device compilation (~25 s cold, cached after).
-4. **Permissions** — Accessibility (tree walk; "System & App Protection
-   Override" from macOS 27.3), Screen Recording (capture,
-   requested through ScreenCaptureKit) and an optional Microphone. A Screen
-   Recording grant applies only to a new process, so the step offers a
-   relaunch once it has been requested.
-5. **Try it** — one request against the live screen.
-6. **Start** — the menu bar is live.
-
-Settings holds the confidence presets (Cautious, Balanced, Faster) with an
-advanced slider, the confirmation toggles ("also ask before opening or
-switching apps", "also ask before routine clicks, typing, and scrolling";
-irreversible actions always confirm, except with "never ask"), what to do when Skyfall finds an action
-(ask for each app, the default; only show; allow in all apps; never ask, which
-turns every confirmation off) with the list of
-apps always allowed, the voice-input toggle, a last/recent-median response
-readout, model management (download, pause, resume and remove for each model) and the fixed
-shortcut list. A red dot on the bar means every app is allowed.
-It also has the update check: at launch and once a day Skyfall asks GitHub for a
-newer release, and installs it only after a click on Update and Relaunch. During a request
-the card has a Stop button, and Undo when the last action can be undone.
-
-The bar and the card never take focus: showing, updating and clicking keeps
-the user's frontmost app frontmost, and Skyfall never appears in its own screen
-captures. A typed request field becomes key only while the user is typing. The
-target chip names the frontmost app and window with the request; its thumbnail
-is captured off the request path and arrives as an update. Skyfall is an
-accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,
-and becomes a regular app while the setup or Settings window is open, so focus
-can return to it from the privacy prompts and System Settings.
-
-## Local models
-
-- **Planning and vision:** [Gemma 4 E2B Skyfall](https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai),
-  a Gemma 4 E2B fine-tuned on Skyfall's prompts, Core AI 4k context
-  (`gemma-4-E2B-skyfall_coreai_4k.litertlm`), downloaded by onboarding into
-  `~/Library/Application Support/Skyfall/models/` and verified against
-  `config/models.lock`. For development from the repository, the same file is
-  expected at `models/` (gitignored) plus the runtime dylibs in
-  `.venv-litert/`.
-- **Runtime libraries:** `scripts/fetch_runtime.sh` downloads the pinned PyPI
-  wheels (LiteRT-LM + Apple Core AI dispatch) and the sherpa-onnx 2.0.4
-  macOS arm64 tarball, extracts the four dylibs the bundle ships into
-  `build/runtime/` (`liblitert-lm`, `libLiteRtDispatch_AppleCoreAI`,
-  `libsherpa-onnx-c-api`, `libonnxruntime`), and pins their SHA-256 in
-  `config/runtime.lock`.
-- **Voice (optional):** Parakeet TDT 0.6B v3 int8 + Silero VAD v5, also
-  pinned in `config/models.lock`; the bundle ships the sherpa-onnx c-api
-  dylib and its `libonnxruntime`.
-
-The first model run compiles the decode graph for the device (~25 s). With a
-warm engine the model loads in ~2–3 s from the persistent cache under
-`models/litert-cache/`; without it every process recompiles into a ~1 GB
-`$TMPDIR` folder.
-
-### Using a model server on this machine
-
-For development, Skyfall can ask an OpenAI-compatible server on the same
-machine instead, such as `llama-server` with a Qwen model:
+Ubuntu 26.04, GNOME on Wayland, x86-64. To build: Swift 6.4, Rust, git.
 
 ```sh
-SKYFALL_MODEL_ENDPOINT=http://127.0.0.1:8080/v1 swift run skyfall act "open the invoice" --tree-file ...
+linux/package/build.sh
+cd build/computa && ./install.sh
 ```
 
-The server has to return `top_logprobs`, which picks are scored from. The
-prompts follow the model's name (`qwen`, `gemma`); `SKYFALL_MODEL_PROFILE`
-overrides it, and `SKYFALL_MODEL_API_KEY` is sent as a bearer token. Only
-loopback addresses are accepted.
-
-## Building and running
-
-Requirements: an Apple silicon Mac on macOS 27 or later (the Neural Engine
-runtime needs it), a Swift 6.4+ toolchain (Xcode 27+), **Accessibility**
-permission for your terminal (live tree walk) and **Screen Recording** for
-capture. The package dependencies are `swift-argument-parser` and
-[`AppUpdater`](https://github.com/mxcl/AppUpdater) (updates from GitHub releases).
+Log out and in again. The installer asks for your model server: any OpenAI-compatible one that sees images and returns `top_logprobs`, such as
 
 ```sh
-cd swift
-swift build -c release            # -> swift/.build/release/skyfall
-swift test                        # unit tests; real-model tests skip
-SKYFALL_REAL_MODEL=1 swift test   # + the two real-model tests
-
-../scripts/build_app.sh --release # -> build/Skyfall.app
-open build/Skyfall.app
+llama-server -m Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf --mmproj mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf -ngl all -c 131072 --jinja
 ```
 
-`build_app.sh` signs the bundle as it assembles it, so privacy grants survive
-rebuilds: `SIGN_IDENTITY`, else the keychain's first Developer ID Application
-identity, else the self-signed "Skyfall Local Development" identity from
-`scripts/setup_local_codesign.sh`, else ad-hoc (grants reset every rebuild).
-The release chain — runtime fetch, icon, bundle, Developer ID signing,
-notarization, DMG — is documented step by step in [docs/RELEASING.md](docs/RELEASING.md).
+## Use
 
-The CLI:
-
-```sh
-skyfall ax-dump [--tree-file PATH]        # live accessibility tree
-skyfall act "<task>" [--tree-file] [--image] [--threshold] [--no-vision]
-                                          # one task, preview mode
-skyfall act --tasks-file tasks.txt --json # one warm model for a batch
-skyfall bench everyday [--json] [--out PATH]
-skyfall bench speed --runs N --seed 1
-skyfall bench tasks [--split dev|test|heldout|fresh] [--only ID] [--after-another] [--verbose] [--out PATH]
-```
-
-## Decision cascade
-
-`skyfall act "<task>"` resolves one task in preview mode through an instant
-layer, a router, and the route's turn:
-
-1. **Instant layer (no model).** The task is normalized (lowercased,
-   punctuation stripped, leading verbs and filler words removed; a quoted
-   string wins if present) and matched against the phrase grammar
-   (`close tab`, `new tab`, `reload`, `go back`, `scroll down`, `press 7`,
-   `type "…"`, destructive `delete …` phrasings), then the per-front-app
-   keystrokes in `keymap.json`, then the app index for `open …` requests.
-   Compound tasks ("open calculator and add 2 and 2") split into segments and
-   the first segment answers. A label equal to the remaining phrase still
-   picks its element with P = 1.0.
-2. **Router (one short model call).** The cascade builds a screen summary
-   (app name plus a capped element list) and the model scores eight routes —
-   click, press, type, scroll, open, answer, decline, ask. The best route
-   wins at P ≥ `--route-threshold` (default 0.8); below it the task asks the
-   user instead of guessing.
-3. **The route's turn.** The click route decides an element against the AX
-   tree — the prefix is prefilled once per screen, then every element id plus
-   `none` is scored in a single call, accepted at P ≥ `--threshold`
-   (default 0.9) — with two safety checks (a shuffled-tree consistency
-   re-score and target grounding) and vision grounding for targets the tree
-   does not contain (`--no-vision` stops there). Press, type, scroll and open
-   carry their arguments from the grammar or the route; answer asks the model
-   for the text; decline and ask end the cascade.
-
-Vision is grounding for the click route, not a fallback for "the tree has no
-element": a miss on the tree routes to ask/decline like any other route
-answer. The exception is an explicit "click the …" that the router declines:
-it still gets the click route's turn, and a point found on the screenshot that
-way always needs a confirmation.
-
-The decide prompt addresses 51 elements. On larger screens
-`screenCandidates` ranks what it shows by label match (stems and common
-synonyms) and keeps text fields in reach; when the click route finds nothing
-there, the remaining elements are scored in up to three further batches, with
-a stricter threshold.
-
-Repeated requests in one conversation reuse work: the live AX walk is cached
-per app behind an AX observer (`TreeFreshness`) until one of the front app's
-focus, window, value, menu or layout notifications fires, and vision grounding/answers are cached
-by screenshot SHA-256 plus target (`VisionCache`).
-
-Electron apps and Chromium browsers build the tree of their pages only when
-asked. When a window of one shows no page, `WebAccessibility` sets the flag the
-app listens to and waits for the page, about two seconds once per launch of the
-app, and sets it back when Skyfall quits. In Chrome this is
-`AXEnhancedUserInterface`, which can make window managers move its windows less
-smoothly.
-
-Irreversible words in the task or label (`delete`, `submit`, `empty trash`, …)
-set `needs_confirmation`; the cascade reports it and never auto-acts,
-regardless of confidence. So do a button or Return that agrees to a dialog whose
-message has such a word, and Return in a text field of a web page. While macOS
-shows a password or permission prompt no step is performed (`SystemPrompts`).
-
-**Live loop.** When Skyfall acts, every step is checked against the current screen
-right before it is posted: a target that moved is followed when its match is
-unique, and the step stops when it is not. After a step the loop waits for the
-app's notifications to pause (and for a web page to load), then plans the next
-one (`NextStep.swift`). The planner splits the request into parts, settles
-by rule what the steps done already cover, and gives the model the open part
-with the same decide prompt a click uses; text is only typed if the request
-contains it, and into the field the request names (`FieldText.swift`). The
-planner also looks for a first step when the cascade would only ask or
-decline. When several controls share a name, the row the request mentions
-decides; without one Skyfall asks. A request to turn something on or off
-reads the switch first and clicks only if it has to (`Switches.swift`), and
-what is not in view is looked for with "Load more" or up to six scrolls. A request ends as done, or as stopped with the reason —
-a last step that changed nothing is not reported as done.
-
-The model starts only when the instant layer misses, serves a whole batch of
-tasks while warm, and shuts its engine down when the run ends.
-
-## Model backend (in-process LiteRT-LM)
-
-No Python, no HTTP, no subprocess on the hot path:
-
-- **`SkyfallLiteRT`** dlopens `liblitert-lm.dylib` at runtime
-  (`--litert-lib` / `SKYFALL_LITERT_LIB` override) and declares the
-  `litert_lm_*` symbols Skyfall uses. The Apple Core AI dispatch library
-  (`libLiteRtDispatch_AppleCoreAI.dylib`, needed for the NPU) is located the
-  same way: `--dispatch-dir`, `SKYFALL_DISPATCH_LIB_DIR`, else the copy
-  `scripts/fetch_runtime.sh` installed.
-- **`SkyfallCore`'s `FfiModel`** owns the engine on a dedicated inference
-  thread (the handles are not `Send`), addressed through request/response
-  channels. Ids A–Z then a–z without `n`, `none` as the null target; a base
-  session cached by the element-list hash, then clone → prefill the task
-  suffix → score every candidate in one call → softmax. `--shortlist N`
-  scores only the N elements whose labels share the most words with the task.
-- **Engine cache.** The runtime is pointed at a stable `litert-cache/` next to
-  the model file; without it every process paid the full ~25 s compile. The
-  folder is removed again on a clean engine close, including Ctrl-C.
-
-## Voice
-
-`bench/voice/` measures the speech path: 30 spoken commands (the everyday
-requests, the 17-task eval set and three barge-in stop words) × 3 macOS voices
-× 2 speech rates × 3 noise beds (clean, pink, hum) = 540 fixtures, synthesized
-locally with `say`(1) (`scripts/make_voice_wavs.sh` regenerates them).
-Four candidates are timed against them — Apple SpeechAnalyzer behind a Silero
-VAD gate, and sherpa-onnx running Whisper base, Moonshine tiny and Parakeet
-TDT 0.6B v3 int8 — in `bench/voice/RESULTS.md`, with every binary's SHA-256 in
-`bench/voice/ASSETS.md`. Parakeet behind the VAD gate is the recommendation:
-clean-set WER 0.000 with 100 % exact paced transcripts, and a 398 ms median
-endpoint at the 300 ms VAD silence threshold.
-
-`bench/voice/E2E.md` feeds paced WAV files through the real session and times
-speech end → preview end to end. With speculation and the window thumbnail
-moved off the request path, the decision median falls 2275.7 → 293.2 ms and
-speech end → preview 2393.1 → 336.5 ms (round 10b); a stable partial that
-already completes the request closes the segment before the 300 ms silence
-threshold (early endpoint). When the voice models are missing or the default
-input is digitally silent, the bar names the missing part or the input device
-and points to Settings › Models or Sound settings.
-
-## Benchmarks
-
-<p align="center">
-  <img src="docs/images/speed-comparison.png" alt="Bar chart of median time to first action, Skyfall versus a leading open-source cloud agent: searching under 1 vs 1,194 ms, clicking 1,154 vs 1,660 ms, opening the find bar under 1 vs 1,170 ms, scrolling under 1 vs 6 ms" width="900">
-</p>
-
-The cloud agent's numbers come from its own published benchmark, which uses a
-simulated app and replayed model delays on a different Mac, so read this as an
-indication, not a head-to-head race. It shows the first text of a written
-answer after 1.2 s; Skyfall's full answer takes 2.0 s. The clocks and scenarios
-are compared in
-[bench/results/RESULTS.md](bench/results/RESULTS.md#how-these-differ);
-`scripts/make_speed_chart.py` draws the chart.
-
-Measurement only, preview mode, fixture AX trees under `bench/`:
-
-- **`skyfall bench everyday`** runs the ten everyday requests plus the
-  still-page case (`bench/everyday/cases.json`) through one warm model and
-  classifies the first proposed action: `CORRECT_INSTANT` (rule hit),
-  `CORRECT_MODEL`, `WRONG`, `WOULD_USE_VISION`, `DECLINED` or
-  `NOT_MEASURABLE_IN_PREVIEW`.
-- **`skyfall bench speed`** times the cascade with real clocks across the five
-  scenarios: `answer` (model route), `click` (vision grounding), `search`,
-  `scroll` and `find` (instant layer), plus five fresh processes for the first
-  request after launch.
-- **`skyfall bench tasks`** runs 52 whole requests through the live loop with
-  the real model against small simulated apps (`SkyfallTaskBench`), so nothing
-  is clicked or typed on your Mac. A task passes when its goal is reached, the
-  session says so and nothing else was changed; otherwise it counts as
-  `gave_up`, `unnoticed`, `false_done`, `wrong_action`, `unconfirmed` or
-  `timeout`. `--verbose` prints the steps and model calls of each failure.
-  The apps are simplified models of the real ones: use the results to compare
-  versions, not as a success rate on a real Mac.
-- **`scripts/bench_compare.py`** renders [bench/results/RESULTS.md](bench/results/RESULTS.md)
-  from those JSONs plus the baseline's published speed JSONs (a cloud-model
-  desktop agent), with the clock and scenario differences spelled out.
-
-Recorded 2026-12-21, Apple M4 Pro, release build, 30 runs per scenario:
-
-| scenario | action p50 / p95 | stage | ok |
-|---|---:|---|---:|
-| search | 0 / 0 ms | instant layer | 30/30 |
-| click | 1154 / 1181 ms | vision grounding | 30/30 |
-| scroll | 1 / 1 ms | instant layer | 30/30 |
-| find | 1 / 1 ms | instant layer | 30/30 |
-| answer | 2037 / 2139 ms | answer route | 30/30 |
-
-Everyday totals (11 cases): CORRECT_INSTANT 10 · NOT_MEASURABLE_IN_PREVIEW 1.
-
-Raw model token speed (Apple M4 Pro), base `gemma-4-E2B-it` vs Skyfall-tuned
-`gemma-4-E2B-skyfall`:
-
-| metric | gemma-4-E2B-it | gemma-4-E2B-skyfall |
-|---|---:|---:|
-| Decode speed | 51–55 tokens/s | 51–56 tokens/s |
-| Prefill, 1,024 tokens (about a router prompt with its screen summary) | 4,300–5,500 tokens/s | 4,500–5,400 tokens/s |
-| Time to first token after a 1,024-token prompt | 0.21–0.26 s | 0.22–0.25 s |
-| Time to first token, short chat prompt | ~0.04 s | ~0.04 s |
-| One-time load (compile is cached after the first run) | ~5 s | same |
-
-The speed table is the cascade without the reuse caches. In the round-10 run
-with `--vision-cache` against an unchanged screen, the click scenario drops
-1129 → 381 ms (runs 2–30 serve the cached point), and an observer-backed live
-AX walk drops 37 ms → 0 ms after the first walk
-(`skyfall-voice-bench tree-walk --runs 30`); `bench/voice/E2E.md` records both.
-
-A 17-task evaluation (`scripts/eval_cascade.sh`, against
-`tests/fixtures/safari_tree.txt`) reproduces the full cascade table: correct
-picks, fallthroughs, abstentions, the confirmation check and per-stage
-latency.
-
-## Repository layout
-
-```
-config/          app.env (bundle identity, pins), models.lock, runtime.lock
-scripts/         build, sign, notarize, dmg, icon, runtime fetch, local
-                 codesign setup, benches
-swift/
-  Sources/
-    SkyfallCore/       AX walk + observer cache, cascade, grammar, router,
-                       safety, vision cache, model backend
-    SkyfallLiteRT/     dlopen bindings to liblitert-lm.dylib
-    CSherpaOnnx/       C headers for the sherpa-onnx dylibs
-    SkyfallVoice/      VAD, voice engine, voice fixtures + manifest
-    SherpaLayoutProbe/ C-vs-Swift struct layout checks
-    SkyfallSession/    the session layer: events, snapshots, drivers
-    SkyfallOnboarding/ download manager, permissions, models.lock parsing,
-                       onboarding UI
-    SkyfallApp/        the menu-bar app: bar, card, settings, onboarding
-    SkyfallTaskBench/  whole-task benchmark: simulated apps, tasks, grading
-    SkyfallFixtureApp/ live-control fixture (buttons, field, list, trash, undo)
-    skyfall/           the CLI
-    skyfall-voice-bench/  voice, E2E and tree-walk benchmarks
-  Tests/               core, session, voice, onboarding suites
-bench/           everyday/speed fixtures + results, voice fixtures + RESULTS,
-                 E2E.md
-tests/fixtures/  safari tree + bench image for the eval and the tests
-docs/            RELEASING.md, images/
-assets/          app icon source + .icns
-```
-
-## Tests
-
-`swift test` runs the core, session, voice and onboarding suites (download
-manager against a local test server, onboarding state machine, cascade and
-grammar, live-control with an injected poster and event tap). Two tests
-(`RealModelTests`: element decision and vision grounding) load the real
-model and skip unless `SKYFALL_REAL_MODEL=1`. Tests that post real CGEvents
-run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
-
-## Linux (experimental)
-
-`skyfall-linux` is a command-line agent for GNOME on Wayland. It reads and
-drives the desktop through accessibility, with
-[computer-use-linux](https://github.com/agent-sh/computer-use-linux) (tested
-with 0.7.73) as a subprocess, and asks a model on a loopback server.
-
-```sh
-cd swift && swift build -c release --product skyfall-linux
-export SKYFALL_MODEL_ENDPOINT=http://127.0.0.1:8080/v1
-skyfall-linux "open the calculator"          # preview: prints the next step
-SKYFALL_LIVE_HOST=$(hostname) skyfall-linux --live "open the calculator"
-skyfall-linux stop                           # end it now, from anywhere
-```
-
-It does not guess: it never clicks on a pick below 0.9 or a control that is gone
-or not unique, and it stops at password and permission prompts and when the model
-server is gone. When another app comes to the front, it looks again before it does
-anything. Risky steps wait for a typed "yes".
-
-By default the model plans every step: it sees the request, what was done so far
-and the front window as text, and proposes one step (click, double or right
-click, type, add, press keys, scroll, open an app, ask you, done). The picker
-then has to find each risky click from its description, at 0.9. A step that
-fails is not sent again on the same screen; the planner hears why and looks for
-another way. `--rules` uses the word rules of `NextStep.swift` instead.
-
-- `--keyboard` lets it press keys and use the pointer on controls that offer no
-  accessibility action, such as list rows in GTK 4. GNOME asks you once.
-- It asks before anything that sends, buys, deletes, installs or closes, before
-  writing over a longer text, and before every click on something it only sees
-  in a screenshot.
-- It never types passwords, and stops at system prompts.
-- It may run commands in a terminal, but none with `sudo` or that wipe things.
-  `--no-terminal` keeps it out of terminals altogether.
-- `SKYFALL_PLANNER_ENDPOINT` (with `SKYFALL_PLANNER_MODEL` and
-  `SKYFALL_PLANNER_API_KEY`) sends planning to another server, under the same
-  loopback-only rule. That server sees the text of your windows.
-- It remembers up to 20 things between requests, in `~/.config/skyfall/memory`:
-  what you ask it to ("remember that ...", "forget that ..."), and quirks of
-  apps that cost it several steps. One line each; edit or delete them as you
-  like. It says what it added. What to keep is decided from your words and from
-  a log without the texts on the screen, so that no page or mail has a say.
-  `SKYFALL_MEMORY=off` switches it off; benchmarks need that, or an empty file.
-- Pointer clicks need a display scale of 100%.
-
-It can work on a workspace of its own while you go on with yours. Say so in the
-request ("in the background", "on your own workspace"; "here on my screen" for
-yours), switch it on in the menu ("Works on its own workspace") or with
-`SKYFALL_OWN_DESKTOP=on`, or give `--own-desktop` or `--my-desktop`. A question
-to the model about your request alone decides what your words mean, before any
-screen is read. It is off by default.
-
-- It comes up as the last workspace, and never takes you there by itself. "Show"
-  in the bar or Ctrl+Alt+W goes there, "Back" or the same keys bring you back
-  (`SKYFALL_SHOW_KEYS` in the settings). GNOME's own Super+Page Down and Up do too.
-- There you only watch. "Take over" gives you its mouse and keys, for a sign-in
-  for example, and Skyfall waits until you press "Give back".
-- Behind it is a second GNOME Shell without a screen, started by
-  `linux/own-desktop`, whose path goes into `SKYFALL_DESKTOP_PROGRAM`. The window
-  shows its picture, and draws nothing while you are elsewhere.
-- Shared: your files and settings. Not shared: open windows and unsaved texts,
-  the clipboard, browser profiles and their sign-ins, passwords, mail and
-  calendar accounts, sound. Browsers start there with a profile of their own.
-- At the end an empty workspace closes by itself. Windows that are left stay, for
-  you or for the next request, and the bar says which. Close the workspace with
-  the cross at its top right: if something is not saved, you are asked there.
-  Logging out ends it as well.
-- `scripts/test_own_desktop.sh` starts and ends one in your session and checks
-  that the session is as it was.
-
-`scripts/test_linux.sh` builds and tests the core and this agent. `Package.swift`
-lists only those on Linux, so building there rewrites `Package.resolved`; do
-not commit that change.
-
-## Scripts
-
-| Script | Purpose |
+| | |
 |---|---|
-| `build_app.sh` | `swift build -c release` + assemble and locally sign `build/Skyfall.app` |
-| `setup_local_codesign.sh` | create the self-signed "Skyfall Local Development" identity so privacy grants survive rebuilds |
-| `fetch_runtime.sh` | pinned runtime dylibs → `build/runtime/` + `runtime.lock` |
-| `sign_app.sh` / `make_dmg.sh` / `notarize.sh` / `make_icon.sh` | the release chain (docs/RELEASING.md) |
-| `eval_cascade.sh` | the 17-task evaluation, one warm batch |
-| `bench_compare.py` | renders `bench/results/RESULTS.md` |
-| `make_speed_chart.py` | draws `docs/images/speed-comparison.png` from the speed JSONs |
-| `make_voice_wavs.sh` | regenerates the 540 voice fixtures |
-| `memguard.sh` | runs a command under a resident-memory limit (tree-aware) |
-| `lint_names.sh` | lint committed files for names and personal paths |
+| Open the bar | `Ctrl+Alt+Space` |
+| Talk | `Alt+Shift+S` |
+| Yes / no | `Ctrl+Alt+Y` / `Ctrl+Alt+N` |
+| Its workspace, there and back | `Ctrl+Alt+W` |
+| Stop | `Ctrl+Alt+Q` |
+| In a terminal | `computa "open the calculator"` |
 
-## Status
+Settings: `~/.config/skyfall/settings` · Logs: `~/.config/skyfall/logs` · [More](linux/package/README.txt) · [Security](SECURITY.md)
 
-Asking is the default: the cascade proposes an element and a click point, the
-overlay shows them, and an app that is not allowed yet gets a question. A task
-that moves to another app asks again. Settings and the menu bar can switch to
-only showing, or to all apps. Once allowed, Skyfall performs the proposed action, re-reads
-the screen, and decides the next step until the request is done, the cascade
-asks a question, the same step would repeat, or the 20-action limit is
-reached. Complete instant commands such as `scroll down` still stop after
-their plan. It pauses on physical mouse or keyboard takeover, and
-stops on Esc, the action card's Stop button, or ⇧⌘Esc. Irreversible actions
-need a hardware click or key press. Every performed action is logged locally under
-`~/Library/Application Support/Skyfall`.
+## Credits
+
+- **[Skyfall](https://github.com/PycKamil/skyfall)** by Kamil Pyć (MIT): Computa is built on it. Its core, safety rules and history are in this repo.
+- **[computer-use-linux](https://github.com/agent-sh/computer-use-linux)** by Avi Fenesh (MIT): windows, pointer and keyboard on Linux, with [four small patches](linux/computer-use-linux).
+- **[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)** by NVIDIA (CC BY 4.0), **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** (Apache-2.0) and **[Silero VAD](https://github.com/snakers4/silero-vad)** (MIT): speech.
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT) and **Muse Glimmer 1.5** by Meta: the server and model it is tested with.
+
+[MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

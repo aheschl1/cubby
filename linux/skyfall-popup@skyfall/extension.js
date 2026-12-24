@@ -1,4 +1,4 @@
-// Skyfall in GNOME Shell: its icon in the panel, the bar, and its questions.
+// Computa in GNOME Shell: its icon in the panel, the bar, and its questions.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -33,7 +33,7 @@ const XML = `
     <method name="Open"/>
   </interface>
 </node>`;
-const SKYFALL = `${GLib.get_home_dir()}/.local/bin/skyfall`;
+const SKYFALL = `${GLib.get_home_dir()}/.local/bin/computa`;
 const KEYS = [
     {key: 'SKYFALL_BAR_KEYS', otherwise: 'ctrl+alt+space', name: 'Open', act: bar => bar.toggle()},
     {key: 'SKYFALL_LISTEN_KEYS', otherwise: 'alt+shift+s', name: 'Speak', act: bar => bar.listen()},
@@ -43,7 +43,7 @@ const KEYS = [
 const Indicator = GObject.registerClass(
 class SkyfallIndicator extends PanelMenu.Button {
     _init() {
-        super._init(0.5, 'Skyfall');
+        super._init(0.5, 'Computa');
         // A click is for the bar, a right click for the menu.
         this._clickGesture.set_enabled(false);
         this._icon = new St.Icon({style_class: 'skyfall-status'});
@@ -54,7 +54,7 @@ class SkyfallIndicator extends PanelMenu.Button {
     show_state(state) {
         mark(this._icon, state);
         this._icon.add_style_class_name('system-status-icon');
-        this.accessible_name = `Skyfall, ${state}`;
+        this.accessible_name = `Computa, ${state}`;
     }
 });
 
@@ -221,13 +221,13 @@ export default class SkyfallExtension extends Extension {
                 }
                 if (!agreed) {
                     Main.osdWindowManager.showOne(popup.monitorIndex,
-                        Gio.ThemedIcon.new('process-stop-symbolic'), 'Skyfall stopped');
+                        Gio.ThemedIcon.new('process-stop-symbolic'), 'Computa stopped');
                 }
                 invocation.return_value(new GLib.Variant('(bs)', [agreed, text]));
             });
             this._popup = popup;
         } catch (error) {
-            logError(error, 'Skyfall');
+            logError(error, 'Computa');
             fail('Failed', error.message);
             return;
         }

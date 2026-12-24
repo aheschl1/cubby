@@ -59,7 +59,7 @@ func helper(_ desktop: LinuxDesktop, _ command: [String], input: String = "", is
 
 /// A plain window with the question.
 func dialog(_ desktop: LinuxDesktop, _ arguments: [String]) -> (agreed: Bool, text: String)? {
-    helper(desktop, ["/usr/bin/zenity", "--title=Skyfall", "--width=460"] + arguments, isWindow: true)
+    helper(desktop, ["/usr/bin/zenity", "--title=Computa", "--width=460"] + arguments, isWindow: true)
 }
 
 /// The question at the top of the screen, drawn by our GNOME extension. The

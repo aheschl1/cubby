@@ -1,10 +1,10 @@
-// One request on its way: Skyfall's own process, spoken to in lines of JSON.
+// One request on its way: Computa's own process, spoken to in lines of JSON.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {OwnDesktop} from './desktop.js';
 
-const SKYFALL = `${GLib.get_home_dir()}/.local/bin/skyfall`;
+const SKYFALL = `${GLib.get_home_dir()}/.local/bin/computa`;
 
 export class Run {
     // It gets ready, and waits for `begin`. `goesOn`: whether the request will
@@ -77,7 +77,7 @@ export class Run {
                 else if (this._heard)
                     this._heard(event);
             } catch (error) {
-                logError(error, 'Skyfall');
+                logError(error, 'Computa');
             }
             this._read();
         });

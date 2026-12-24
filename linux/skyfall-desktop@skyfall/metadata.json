@@ -1,6 +1,6 @@
 {
   "uuid": "skyfall-desktop@skyfall",
-  "name": "Skyfall's own desktop",
-  "description": "Runs only in the hidden desktop that Skyfall works on, never in yours.",
+  "name": "Computa's own desktop",
+  "description": "Runs only in the hidden desktop that Computa works on, never in yours.",
   "shell-version": ["50"]
 }

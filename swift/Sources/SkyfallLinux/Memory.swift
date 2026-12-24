@@ -89,7 +89,7 @@ public final class Memory {
     var entries: [Entry] { Array((lines() ?? []).compactMap(Entry.init).filter { !isStale($0) }.prefix(Self.maxEntries)) }
 
     private static let header = [
-        "# What Skyfall remembers, one thing per line. Change, add or delete lines as you like.",
+        "# What Computa remembers, one thing per line. Change, add or delete lines as you like.",
         "# It uses the first \(maxEntries), up to \(maxLength) characters of each. What it learned by itself lapses after \(maxDays) days.",
     ]
 

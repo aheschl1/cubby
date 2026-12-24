@@ -1,4 +1,4 @@
-// Skyfall's question, drawn by the shell where the "is using your computer"
+// Computa's question, drawn by the shell where the "is using your computer"
 // pill floats, and over it. No window, so the app below keeps the keyboard and
 // its open menu. Only a person's click, shortcut or voice answers it.
 import Atk from 'gi://Atk';
@@ -32,7 +32,7 @@ export class Popup {
         this._grabs = new Map();
         this._monitor = monitor ?? Main.layoutManager.focusMonitor ?? Main.layoutManager.primaryMonitor;
 
-        // Not a dialog or alert: those roles mean a password prompt to Skyfall.
+        // Not a dialog or alert: those roles mean a password prompt to Computa.
         this._panel = new St.BoxLayout({
             style_class: 'skyfall-popup', orientation: Clutter.Orientation.VERTICAL,
             reactive: true, accessible_role: Atk.Role.NOTIFICATION, accessible_name: question,
@@ -42,7 +42,7 @@ export class Popup {
         mark(icon, 'asking');
         top.add_child(icon);
         top.add_child(new St.Label({
-            text: wantsText ? 'Skyfall needs to know' : 'Skyfall asks you first',
+            text: wantsText ? 'Computa needs to know' : 'Computa asks you first',
             style_class: 'skyfall-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
         if (show)
             top.add_child(show);

@@ -38,3 +38,11 @@ and `bench/voice/ASSETS.md`.
 - The `say`(1) system voices (Samantha, Daniel, Sandy) used to synthesize the
   540 voice fixtures in `bench/voice/` — regenerated locally by
   `scripts/make_voice_wavs.sh`, not distributed.
+
+## Computa on Ubuntu
+
+| Component | License |
+|---|---|
+| [Skyfall](https://github.com/PycKamil/skyfall) (Kamil Pyć), which this is built on | MIT, see `LICENSE` |
+| [computer-use-linux](https://github.com/agent-sh/computer-use-linux) 0.7.73 (Avi Fenesh), patched | MIT, see `linux/package/LICENSE-computer-use-linux` |
+| sherpa-onnx 2.0.4, Parakeet TDT 0.6B v3 int8, Silero VAD v5, downloaded by `computa voice` | Apache-2.0, CC-BY-4.0, MIT |

@@ -1,5 +1,16 @@
 # Security
 
+## Computa on Ubuntu
+
+- The text of the front window, your request and, when needed, a screenshot go to the model server you set, and nowhere else.
+  On another computer it needs HTTPS and has to be named in `SKYFALL_ALLOWED_HOSTS`; redirects are refused.
+- Speech becomes text on your computer.
+- It asks before it sends, buys, deletes or ends something. That goes by labels and by the text of commands, so it can miss
+  things. No `sudo`, no `rm -rf`, no passwords, no typing into terminals it did not open.
+- `SKYFALL_TERMINAL=off` keeps it out of terminals.
+
+The rest is about the macOS app, from Skyfall.
+
 Skyfall's security story is a boundary, not a service: one Mac, one model,
 and no network use except model downloads and update checks.
 

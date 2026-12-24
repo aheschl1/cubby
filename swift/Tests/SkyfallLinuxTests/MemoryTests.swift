@@ -83,7 +83,7 @@ private func entry(_ line: String) -> Memory.Entry { Memory.Entry(line)! }
         let place = Place(), planner = Keeper(keeps: [keep("The person uses the blue shop, not the red one.")])
         let outcome = run("remember that I use the blue shop, not the red one", planner, place.memory())
         #expect(outcome == .answered("all done\n\nRemembered: The person uses the blue shop, not the red one.\nSay “don't remember that” to undo it."))
-        #expect(place.lines == ["The person uses the blue shop, not the red one."] && place.text.hasPrefix("# What Skyfall remembers"))
+        #expect(place.lines == ["The person uses the blue shop, not the red one."] && place.text.hasPrefix("# What Computa remembers"))
         #expect(planner.prompts[0].contains("Take no step for it"))
         let mode = try FileManager.default.attributesOfItem(atPath: place.file.path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)

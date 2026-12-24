@@ -1,0 +1,66 @@
+From 077eca7609875bf1f734197cba91aaf2419bb01a Mon Sep 17 00:00:00 2001
+From: aheschl1 <aheschl1@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:46:33 -0600
+Subject: [PATCH 4/4] prepare_pointer: make the pointer device ahead of its
+ first use
+
+---
+ src/server.rs | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/src/server.rs b/src/server.rs
+index 92cf27a..60d52d1 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -301,6 +301,8 @@ pub struct ComputerUseLinux {
+         Arc<tokio::sync::Mutex<Option<crate::remote_desktop::PortalClipboardSession>>>,
+     /// Lazily-created uinput absolute pointer (preferred coordinate backend).
+     abs_pointer: Arc<Mutex<Option<crate::abs_pointer::AbsPointer>>>,
++    /// Held while that is made, so that nobody makes a second one.
++    abs_pointer_init_lock: Arc<tokio::sync::Mutex<()>>,
+     portal_session_init_lock: Arc<tokio::sync::Mutex<()>>,
+     input_operation_lock: Arc<tokio::sync::Mutex<()>>,
+     /// Set once this server has told a caller that background delivery has
+@@ -1867,6 +1869,7 @@ impl ComputerUseLinux {
+         {
+             return Ok(false);
+         }
++        let _init_guard = self.abs_pointer_init_lock.lock().await;
+         self.ensure_abs_pointer_with(
+             crate::windowing::backends::umbriel::is_umbriel_session(),
+             raw_capture_size,
+@@ -2065,6 +2068,31 @@ impl ComputerUseLinux {
+         }
+     }
+ 
++    #[tool(
++        name = "prepare_pointer",
++        description = "Make the pointer device in the background, and return at once. The first click, scroll or drag by coordinates then need not wait for it. Nothing moves.",
++        annotations(
++            read_only_hint = false,
++            destructive_hint = false,
++            idempotent_hint = true,
++            open_world_hint = false
++        )
++    )]
++    async fn prepare_pointer(&self) -> Json<ActionOutput> {
++        let server = self.clone();
++        // What goes wrong here the first action by coordinates finds out again.
++        tokio::spawn(async move {
++            let _ = server.ensure_abs_pointer().await;
++        });
++        Json(ActionOutput {
++            ok: true,
++            implemented: true,
++            action: "prepare_pointer".to_string(),
++            message: "The pointer is being prepared.".to_string(),
++            received: None,
++        })
++    }
++
+     #[tool(
+         name = "click",
+         output_schema = rmcp::handler::server::tool::schema_for_output::<ActionToolOutput>(),
+-- 
+2.43.0
+

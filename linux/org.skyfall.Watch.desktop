@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Skyfall’s workspace
-Comment=Watch Skyfall work, or take over
-Exec=skyfall desktop watch
-Icon=skyfall
+Name=Computa’s workspace
+Comment=Watch Computa work, or take over
+Exec=computa desktop watch
+Icon=computa
 NoDisplay=true

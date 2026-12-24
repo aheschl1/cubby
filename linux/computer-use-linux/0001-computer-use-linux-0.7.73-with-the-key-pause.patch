@@ -1,0 +1,43 @@
+From 29bb5b144df32683ba755e4a7a7cf36cbac550bf Mon Sep 17 00:00:00 2001
+From: aheschl1 <aheschl1@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:25:15 -0600
+Subject: [PATCH 1/4] computer-use-linux 0.7.73 with the key pause
+
+---
+ src/remote_desktop.rs | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/src/remote_desktop.rs b/src/remote_desktop.rs
+index 6aaa90c..8f15282 100644
+--- a/src/remote_desktop.rs
++++ b/src/remote_desktop.rs
+@@ -1131,6 +1131,13 @@ pub(crate) async fn drag(
+     Ok(())
+ }
+ 
++/// The pause after each key press and release while typing text.
++/// `COMPUTER_USE_LINUX_KEY_DELAY_US` changes it, in microseconds.
++fn key_delay() -> Duration {
++    let chosen = std::env::var("COMPUTER_USE_LINUX_KEY_DELAY_US").ok().and_then(|v| v.parse().ok());
++    Duration::from_micros(chosen.unwrap_or(5000).min(50_000))
++}
++
+ pub(crate) async fn type_text_with_keysyms(
+     session: &PortalKeyboardSession,
+     keysyms: &[i32],
+@@ -1143,10 +1150,10 @@ pub(crate) async fn type_text_with_keysyms(
+     for keysym in keysyms {
+         release_guard.push(PortalKey::Keysym(*keysym));
+         notify_keyboard_keysym(&proxy, &session.session_handle, *keysym, KEY_PRESSED).await?;
+-        tokio::time::sleep(Duration::from_millis(5)).await;
++        tokio::time::sleep(key_delay()).await;
+         notify_keyboard_keysym(&proxy, &session.session_handle, *keysym, KEY_RELEASED).await?;
+         release_guard.pop();
+-        tokio::time::sleep(Duration::from_millis(5)).await;
++        tokio::time::sleep(key_delay()).await;
+     }
+     Ok(())
+ }
+-- 
+2.43.0
+

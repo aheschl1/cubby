@@ -1,0 +1,97 @@
+From badeb5b889e687bd1d06d00f823cc0a420d4b01a Mon Sep 17 00:00:00 2001
+From: aheschl1 <aheschl1@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:57:14 -0600
+Subject: [PATCH 2/4] list the open files of a terminal's own processes only
+
+---
+ src/terminal.rs | 53 ++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 48 insertions(+), 5 deletions(-)
+
+diff --git a/src/terminal.rs b/src/terminal.rs
+index 5da39e5..875fa59 100644
+--- a/src/terminal.rs
++++ b/src/terminal.rs
+@@ -37,7 +37,15 @@ struct ProcessInfo {
+ }
+ 
+ pub fn enrich_terminal_windows(windows: &mut [WindowInfo]) {
+-    let processes = read_process_table();
++    let terminals = windows
++        .iter()
++        .filter(|window| looks_like_terminal_window(window))
++        .filter_map(|window| window.pid)
++        .collect::<HashSet<_>>();
++    if terminals.is_empty() {
++        return;
++    }
++    let processes = read_processes_below(&terminals);
+     if processes.is_empty() {
+         return;
+     }
+@@ -316,17 +324,43 @@ const TERMINAL_DETECTION_HINTS: &[&str] = &[
+     "xterm",
+ ];
+ 
+-fn read_process_table() -> Vec<ProcessInfo> {
++/// What runs below these processes. Every window query comes through here, and
++/// the open files of all processes of a desktop take long to list, so only
++/// the parent of each process is read to find the ones that matter.
++fn read_processes_below(ancestors: &HashSet<u32>) -> Vec<ProcessInfo> {
+     let Ok(entries) = fs::read_dir("/proc") else {
+         return Vec::new();
+     };
+-
+-    entries
++    let parents = entries
+         .flatten()
+         .filter_map(|entry| {
+             let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+-            read_process_info(pid)
++            Some((pid, parse_stat(pid)?.0))
+         })
++        .collect::<HashMap<_, _>>();
++    pids_below(ancestors, &parents)
++        .into_iter()
++        .filter_map(read_process_info)
++        .collect()
++}
++
++fn pids_below(ancestors: &HashSet<u32>, parents: &HashMap<u32, u32>) -> Vec<u32> {
++    parents
++        .iter()
++        .filter(|(_, &first)| {
++            let mut parent = first;
++            for _ in 0..128 {
++                if ancestors.contains(&parent) {
++                    return true;
++                }
++                match parents.get(&parent) {
++                    Some(&next) if next != parent && next != 0 => parent = next,
++                    Some(_) | None => return false,
++                }
++            }
++            false
++        })
++        .map(|(&pid, _)| pid)
+         .collect()
+ }
+ 
+@@ -446,6 +480,15 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn finds_all_processes_below_a_terminal_and_no_others() {
++        let parents = HashMap::from([(1, 0), (10, 1), (11, 10), (12, 11), (20, 1), (21, 20), (30, 99), (40, 40)]);
++        let mut below = pids_below(&HashSet::from([10]), &parents);
++        below.sort_unstable();
++        assert_eq!(below, [11, 12]);
++        assert!(pids_below(&HashSet::from([12, 30]), &parents).is_empty());
++    }
++
+     #[test]
+     fn assigns_terminal_sessions_by_window_and_pty_creation_order() {
+         let mut windows = vec![terminal_window(11, 100), terminal_window(12, 100)];
+-- 
+2.43.0
+
