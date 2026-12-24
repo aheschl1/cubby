@@ -17,6 +17,8 @@ public struct Screen: Sendable {
     var busy = false
     /// The terminal this program runs in. It takes no input while it does.
     var isOwn = false
+    /// A terminal that was open before the person asked for anything.
+    var isTheirs = false
     /// A page too large to read whole: this is what is around the view.
     var isCut = false
     /// What tools call the window; nothing when none is in front.
@@ -77,6 +79,10 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private var own: Int?
     /// That terminal has several windows, and any of them may be the one.
     private var isOneOfSeveral = false
+    /// Terminal windows: the person's, in which anything may be going on, and
+    /// those that came up while the agent worked.
+    private var theirs: Set<Int> = []
+    private(set) var ours: Set<Int> = []
     /// What this program itself shows on the screen, for as long as it runs.
     public var bar: Bar?
 
@@ -107,6 +113,14 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
             own = terminals.count == 1 ? terminals[0].windowId : nil
         }
         isOneOfSeveral = own == nil && !terminals.isEmpty
+    }
+
+    /// Call it before the first step. `ours` are the agent's own terminals of
+    /// earlier requests.
+    func noteTerminals(ours: Set<Int>) {
+        let open = ((try? windows()) ?? []).filter { isTerminalApp("\($0.windowApp ?? "") \($0.windowClass ?? "")") }.compactMap(\.windowId)
+        self.ours = ours.intersection(open)
+        theirs = Set(open).subtracting(ours)
     }
 
     /// Whoever started it sits at this desktop, and not at the far end of ssh.
@@ -182,11 +196,12 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
             throw SkyfallError("Another window came to the front.")
         }
         let appId = window.windowApp ?? window.windowClass ?? ""
+        if id != own, !theirs.contains(id), isTerminalApp("\(name(appId)) \(appId)") { ours.insert(id) }
         return Screen(
             windowId: id, pid: pid, appId: appId, appName: name(appId),
             title: window.windowTitle, elements: Roles.elements(reading.tree, keyboard: keyboard),
             busy: reading.tree.contains { $0.get("states")?.arrayValue?.contains(.string("busy")) == true }, isOwn: id == own,
-            isCut: reading.tree.contains { $0.get("cut")?.boolValue == true }
+            isTheirs: theirs.contains(id), isCut: reading.tree.contains { $0.get("cut")?.boolValue == true }
         )
     }
 
@@ -409,7 +424,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     func windowTitles() throws -> [String] {
         try windows().map {
             "\(name($0.windowApp ?? "")) - \($0.windowTitle)"
-                + ($0.windowId == own && own != nil ? " (the terminal you run in, not usable)" : "")
+                + ($0.windowId == own && own != nil ? " (the terminal you run in, not usable)"
+                    : $0.windowId.map(theirs.contains) == true ? " (the person's own terminal)" : "")
         }
     }
 
@@ -418,15 +434,25 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         try act("press_key", target(element, screen) + [("key", .string("Enter")), ("delivery", .string("background"))])
     }
 
+    public func open(_ app: AppRef) throws { try open(app, listed: "") }
+
     /// Start an app, or raise its window when it has one, and wait until it is
-    /// in front.
-    public func open(_ app: AppRef) throws {
+    /// in front. A terminal of the person's is only meant when `listed` is
+    /// that window, as `windowTitles` writes it.
+    func open(_ app: AppRef, listed: String) throws {
         let id = DesktopEntries.bareId(app.bundleId)
         func isApp(_ window: JSONValue) -> Bool {
             [window.windowApp, window.windowClass].contains { $0.map(DesktopEntries.bareId) == id }
         }
-        /// Its own terminal is no use: it needs another window of that app.
-        func isIt(_ window: JSONValue) -> Bool { isApp(window) && window.windowId != own }
+        let named = try windows().filter { isApp($0) && !$0.windowTitle.isEmpty && listed.contains(" - \($0.windowTitle)") }.compactMap(\.windowId)
+        // Two may have the same title. Its own is meant then, unless it says so.
+        let meant = listed.contains("the person's") || !named.contains(where: ours.contains) ? named.first(where: theirs.contains) : nil
+        /// The person's terminals, and the one it runs in, are no use: it needs
+        /// another window of that app.
+        func isIt(_ window: JSONValue) -> Bool {
+            guard isApp(window), let id = window.windowId, id != own else { return false }
+            return !theirs.contains(id) || id == meant
+        }
         func window() throws -> JSONValue? { try windows().first(where: isIt) }
         var found = try window()
         if found == nil { try windows().contains(where: isApp) ? launchWindow(app) : launch(app) }

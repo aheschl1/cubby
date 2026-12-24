@@ -15,11 +15,12 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {
-    appear, field, followContrast, giveKeysBack, Hint, isBeside, isPerson, label, mark, onlyPerson, takeKeys,
+    appear, field, followContrast, formatted, giveKeysBack, Hint, isBeside, isPerson, label, mark, onlyPerson, takeKeys, unformatted,
 } from './common.js';
 import {PILL_TOP, Popup} from './popup.js';
 import {Run} from './run.js';
-import {isNo, isOneWord, isStop, Voice} from './voice.js';
+import * as Settings from './settings.js';
+import {isNo, isOneWord, isStop, SPOKEN, Voice} from './voice.js';
 
 // It may be in the middle of typing: wait for that, but not for ever.
 const PAUSE_MS = 2500;
@@ -27,10 +28,7 @@ const PAUSE_MS = 2500;
 const FORGET_US = 60 * 60 * 1e6;
 const MOST_ITEMS = 60;
 // How long the mouse may be elsewhere, and how long the result stays.
-const PEEK_MS = 150, AWAY_MS = 400, RESULT_MS = 30000;
-// Time to see what it understood, and to stop or change it.
-const READ_MS = 1500, READ_MS_PER_LETTER = 25;
-const SPOKEN = ' (spoken: names and single words may be misheard)';
+const ANSWER_S = 20, PEEK_MS = 150, AWAY_MS = 400, RESULT_MS = 30000;
 
 // What it is up to. Each has a mark in icons/ of the same name.
 const TITLES = {
@@ -66,7 +64,6 @@ export class Bar {
         this._popup = null;
         this._pauseId = 0;
         this._voice = null;
-        this._sendId = 0;
         this._awayId = 0;
         this._resultId = 0;
         this._monitor = null;
@@ -76,6 +73,7 @@ export class Bar {
         this._phase = 'thinking';
         this._result = null;
         this._peekId = 0;
+        this._isShut = this._speaks = false;
         // The actors of the items, and where the steps of now go.
         this._rows = new Map();
         this._group = null;
@@ -95,7 +93,7 @@ export class Bar {
         // Not a dialog or alert: those roles mean a password prompt to Skyfall.
         this._panel = new St.BoxLayout({
             style_class: 'skyfall-popup', orientation: Clutter.Orientation.VERTICAL,
-            reactive: true, visible: false, accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Skyfall',
+            reactive: true, track_hover: true, visible: false, accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Skyfall',
         });
         const top = new St.BoxLayout({style_class: 'skyfall-top'});
         this._mark = new St.Icon({style_class: 'skyfall-mark'});
@@ -146,8 +144,8 @@ export class Bar {
         const text = this._entry.clutter_text;
         text.connect('activate', () => this._submit());
         text.connect('key-press-event', (_text, event) => {
-            // Typing takes over from speaking.
-            this._holdBack();
+            if (!this._voice)
+                this._tell(null);
             if (event.get_key_symbol() !== Clutter.KEY_Escape)
                 return Clutter.EVENT_PROPAGATE;
             this.close();
@@ -199,17 +197,26 @@ export class Bar {
         this._pill = new St.BoxLayout({
             style_class: 'skyfall-pill', reactive: true, visible: false, track_hover: true,
             accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Skyfall is working'});
-        this._pill.connect('enter-event', (_pill, event) => {
+        this._pill.connect('leave-event', () => { this._isShut = false; });
+        const enter = (_pill, event) => {
             if (!isPerson(event.get_source_device()) || this._peekId)
+                return;
+            // The mouse was there when the person made it small.
+            if (event.type() === Clutter.EventType.ENTER)
+                this._isShut = false;
+            if (this._isShut)
                 return;
             // Not when the mouse only passes over it.
             this._peekId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PEEK_MS, () => {
                 this._peekId = 0;
-                if (this._pill.visible && this._pill.has_pointer)
+                if (this._pill.visible && this._pill.hover)
                     this._peek();
                 return GLib.SOURCE_REMOVE;
             });
-        });
+        };
+        this._pill.connect('enter-event', enter);
+        // It may have come while the line was out of the way.
+        this._pill.connect('motion-event', enter);
         this._pillMark = new St.Icon({style_class: 'skyfall-mark'});
         this._pill.add_child(this._pillMark);
         this._now = new St.Label({style_class: 'skyfall-pill-now', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
@@ -296,7 +303,7 @@ export class Bar {
             const [width, height] = this._panel.get_transformed_size();
             // The edge of the screen above it still counts.
             const isIn = x >= left - 8 && x <= left + width + 8 && y <= top + height + 8;
-            const isUsed = this._hasKeys || this._entry.text || this._voice || this._sendId;
+            const isUsed = this._hasKeys || this._entry.text || this._voice;
             away = isIn || isUsed ? 0 : away + 100;
             if (this.isOpen && away < AWAY_MS)
                 return GLib.SOURCE_CONTINUE;
@@ -395,9 +402,11 @@ export class Bar {
     }
 
     close() {
+        this._isShut = this._panel.hover;
         this._clearPause();
         this._stopListening();
-        this._holdBack();
+        this._entry.text = '';
+        this._tell(null);
         this._result = null;
         this._show(this._run ? this._pill : null);
         this._goOn();
@@ -488,19 +497,26 @@ export class Bar {
 
     // The first press opens the microphone, the second says that was all.
     listen() {
+        if (this._voice?.isByItself) {
+            this._voice.isByItself = false;
+            return;
+        }
         if (this._voice) {
             if (!this._voice.finish())
                 this._stopListening();
             return;
         }
-        this._holdBack();
         // Its question stays, and hears the answer.
         if (!this._popup)
             this.open();
         this._entry.text = '';
         this._tell('One moment');
-        this._voice = new Voice(event => this._hear(event));
-        this._state('listening');
+        this._startListening();
+    }
+
+    _startListening(patience) {
+        this._voice = new Voice(event => this._hear(event), patience);
+        this._state(this._popup ? 'asking' : 'listening');
         this._micButton.add_style_pseudo_class('checked');
     }
 
@@ -520,10 +536,12 @@ export class Bar {
 
     _hear({event, text, value}) {
         switch (event) {
-        case 'ready': case 'level': this._tell('Speak now. A short pause ends it', value ?? 0); break;
+        case 'ready': case 'level':
+            this._tell(this._popup ? this._popup.sayHint : `Speak now. A pause sends it${this.speakKeys ? `, ${this.speakKeys} at once` : ''}`, value ?? 0);
+            break;
         case 'partial':
             if (this._popup)
-                this._popup.hear(text, false);
+                this._popup.hear(text);
             else
                 this._entry.text = text;
             break;
@@ -531,24 +549,24 @@ export class Bar {
             this._stopListening();
             this._tell(text);
             break;
-        case 'text':
+        case 'text': {
+            const voice = this._voice;
             this._stopListening();
-            this._heardAll(text);
+            if (this._popup && text)
+                this._popup.hear(text, voice);
+            else if (!voice.isByItself)
+                this._heardAll(text);
             break;
+        }
         }
     }
 
     _heardAll(text) {
         if (!text) {
             this._tell('I heard nothing');
-        } else if (!this._run && !this._popup && isNo(text)) {
+        } else if (!this._run && isNo(text)) {
             this._entry.text = '';
             this._tell('Nothing is running');
-        } else if (this._popup) {
-            if (isNo(text))
-                this._popup.no();
-            else
-                this._popup.hear(text, true);
         } else if (this._run && isStop(text)) {
             this._entry.text = '';
             this.stop();
@@ -559,22 +577,8 @@ export class Bar {
                 this._tell('Enter sends it');
                 return;
             }
-            this._tell('Sending. Type or press Escape to stop that');
-            this._sendId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, READ_MS + READ_MS_PER_LETTER * text.length, () => {
-                this._sendId = 0;
-                this._submit(SPOKEN);
-                return GLib.SOURCE_REMOVE;
-            });
+            this._submit(SPOKEN);
         }
-    }
-
-    // What was heard stays in the field, for the person to change.
-    _holdBack() {
-        if (this._sendId)
-            GLib.source_remove(this._sendId);
-        this._sendId = 0;
-        if (!this._voice)
-            this._tell(null);
     }
 
     _stopListening() {
@@ -624,6 +628,8 @@ export class Bar {
         // What the program said about a failure is small print.
         const [first, ...others] = kind === 'failed' ? text.split('\n') : [text];
         const line = label(first, `skyfall-${kind}`);
+        if (kind === 'answer')
+            formatted(line, first);
         if (kind === 'you') {
             this._group?.box.get_children().forEach(it => it.remove_style_class_name('now'));
             this._group = null;
@@ -729,10 +735,12 @@ export class Bar {
     _submit(remark = '') {
         const text = this._entry.text.trim();
         this._stopListening();
-        this._holdBack();
+        this._tell(null);
         if (!text)
             return;
         this._entry.text = '';
+        // Then it listens for the answer to a question, too.
+        this._speaks = remark === SPOKEN;
         if (this._run) {
             this._run.send({say: text + remark});
             this._add('you', text);
@@ -747,7 +755,8 @@ export class Bar {
     }
 
     _start(text, goesOn) {
-        this._now.text = 'Starting';
+        // What it understood, to be seen at once.
+        this._now.text = text.replace(SPOKEN, '');
         this._phase = 'thinking';
         this._result = null;
         this._steps = 0;
@@ -802,10 +811,13 @@ export class Bar {
     _ask({id, question, details, wants_text: wantsText}) {
         const run = this._run;
         this._clearPause();
-        this._stopListening();
+        // Who is speaking may finish, but can't have meant this question.
+        if (this._voice)
+            this._voice.isOlder = true;
+        this._entry.text = '';
         this._show(null);
         this._state('asking');
-        this._popup = new Popup(question, details, wantsText, this._monitor, (agreed, text) => {
+        this._popup = new Popup(question, details, wantsText, this._monitor, (agreed, text, remark) => {
             this._popup = null;
             this._stopListening();
             if (this._run !== run)
@@ -813,27 +825,34 @@ export class Bar {
             this._add('asked', question, text ? {} : {said: agreed ? 'Yes' : 'No'});
             this._add('you', text);
             // Written instead of a yes: that is a no, and what to do now.
-            run.send(!agreed && text ? {say: text} : {answer: id, agreed: agreed === true, text});
+            run.send(!agreed && text ? {say: text + remark} : {answer: id, agreed: agreed === true, text: text && text + remark});
             this._state('working');
             this._show(this._pill);
-        }, !wantsText);
+        }, !wantsText, {
+            button: this._small('audio-input-microphone-symbolic', 'Speak', () => this.listen()), keys: this.speakKeys});
+        // Who asked by voice answers by voice.
+        if (this._speaks && !this._voice && Settings.get('SKYFALL_HEAR_ANSWERS', 'on') === 'on') {
+            this._startListening(ANSWER_S);
+            this._voice.isByItself = true;
+        }
     }
 
     _end({how, text}) {
         this._run = null;
         this._clear('no');
         this._clearPause();
-        this._stopListening();
-        this._popup?.close(null);
+        // Who is speaking goes on: that is the next request then.
+        if (this._popup)
+            this._popup.close(null);
         lastEnd = GLib.get_monotonic_time();
         this._hold = null;
         this._dropNote();
         const look = how === 'finished' ? 'done' : how === 'failed' ? 'failed' : 'stopped';
         this._add(look === 'done' ? 'answer' : look,
             look === 'done' ? text || 'Done.' : !text ? 'Stopped.' : look === 'stopped' ? `Stopped: ${explained(text)}` : explained(text));
-        this._result = {look, text: items.at(-1).text.split('\n')[0]};
+        this._result = {look, text: unformatted(items.at(-1).text).split('\n')[0]};
         this._now.text = this._result.text;
-        this._state(how === 'failed' ? 'failed' : 'idle');
+        this._state(this._voice ? 'listening' : how === 'failed' ? 'failed' : 'idle');
         // It does not take the keys from whatever the person is doing now.
         if (this.isOpen) {
             this.open(false);
@@ -867,7 +886,6 @@ export class Bar {
         const run = this._run;
         this._run = null;
         this._stopListening();
-        this._holdBack();
         this._popup?.close(null);
         run?.stop();
         if (run)

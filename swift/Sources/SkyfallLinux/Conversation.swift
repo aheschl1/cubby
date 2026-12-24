@@ -12,6 +12,8 @@ public struct Conversation: Equatable, Sendable {
     var notes: [String] = []
     /// What the planner has not heard yet.
     var news: [String] = []
+    /// Windows of the terminals it opened, the only ones it types into.
+    var terminals: Set<Int> = []
 
     public init() {}
 
@@ -27,6 +29,7 @@ public struct Conversation: Equatable, Sendable {
             OpenAIModel.Turn(user: $0[0]?.stringValue ?? "", reply: $0[1]?.stringValue ?? "", reasoning: $0[2]?.stringValue ?? "")
         }
         (notes, news) = (strings("notes"), strings("news"))
+        terminals = Set(json.get("terminals")?.arrayValue?.compactMap(\.intValue) ?? [])
     }
 
     /// For this user's eyes only, and never half written.
@@ -34,6 +37,7 @@ public struct Conversation: Equatable, Sendable {
         let json = JSON.stringify(.object([
             ("past", .array(past.map { .array([.string($0.user), .string($0.reply), .string($0.reasoning)]) })),
             ("notes", .array(notes.map { .string($0) })), ("news", .array(news.map { .string($0) })),
+            ("terminals", .array(terminals.sorted().map { .int($0) })),
         ]))
         let draft = file.path + ".new"
         guard FileManager.default.createFile(atPath: draft, contents: Data(json.utf8), attributes: [.posixPermissions: 0o600]) else { return }

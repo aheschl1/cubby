@@ -57,6 +57,7 @@ extension Agent {
         remember: (Conversation) -> Void, answer: (String) -> String?
     ) -> Outcome {
         do {
+            desktop.noteTerminals(ours: conversation.terminals)
             var goal = request
             let apps = desktop.apps().filter { options.terminal || !isTerminalApp($0.name) && !isTerminalApp($0.bundleId) }
             // Browsers fill in their tree only once somebody asks for it.
@@ -67,7 +68,7 @@ extension Agent {
                 + [past.isEmpty ? PlannerPrompt.opening(goal: goal, apps: apps.map(\.name)) : PlannerPrompt.next(goal: goal)]
             func keep(_ news: [String]) {
                 var now = Conversation()
-                (now.past, now.notes, now.news) = (past, notes, news)
+                (now.past, now.notes, now.news, now.terminals) = (past, notes, news, desktop.ours)
                 remember(now)
             }
             var stumbled = false, asksToSee = false
@@ -292,6 +293,13 @@ extension Agent {
                         orStop: "I can't use the terminal I run in.")
                     continue
                 }
+                // Something may be running in there, or half typed.
+                if screen.isTheirs, options.terminal, [.type, .add, .press].contains(step.kind) {
+                    try reject(
+                        "this terminal is the person's own, you can read it but not type here. \"open\" a terminal, which gets you a window of your own",
+                        orStop: "I only type into terminals that I opened myself.")
+                    continue
+                }
                 if [.type, .add].contains(step.kind), step.id.map(screen.elements.indices.contains) != true, screen.focused?.node?.isTerminal == true {
                     step.id = screen.elements.firstIndex { $0.node?.ref == screen.focused?.node?.ref }
                 }
@@ -409,8 +417,12 @@ extension Agent {
                         steps += 1
                         agreed[asked] = nil
                         if !follows { taken[began.key + screen.state, default: 0] += 1 }
-                        if case .open(let app) = current { opened.insert(DesktopEntries.bareId(app.bundleId)) }
-                        try performOpen(current, step.kind, submit: step.submit, on: now)
+                        if case .open(let app) = current {
+                            opened.insert(DesktopEntries.bareId(app.bundleId))
+                            try desktop.open(app, listed: step.text)
+                        } else {
+                            try performOpen(current, step.kind, submit: step.submit, on: now)
+                        }
                         if step.submit { try submitTyped(current, after: now) }
                     }
                     guard acted != nil else {

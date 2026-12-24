@@ -304,7 +304,7 @@ enum PlannerPrompt {
         \(notes.isEmpty ? "none" : notes.map { "- \($0)" }.joined(separator: "\n"))
 
         Open windows: \(windows.joined(separator: "; "))
-        Front window: \(screen.appName) - \(screen.title)\(screen.isOwn ? own : "")
+        Front window: \(screen.appName) - \(screen.title)\(screen.isOwn ? own : screen.isTheirs ? theirs : "")
         \(describe(screen, sees: sees))
         \(picture ? "The picture shows the whole screen as it is now.\n" : "")
         The next step toward the goal "\(goal)", with all that can follow it unseen in "then", as JSON:
@@ -316,6 +316,12 @@ enum PlannerPrompt {
 
         This is the terminal you were started in, with your own log. It takes no input while you work. Start with "open": the \
         app you need, or a terminal, which gets you a new window.
+        """
+
+    private static let theirs = """
+
+        This terminal is the person's own and was open before you began. You can read it, but not type here: \
+        "open" a terminal, which gets you a new window.
         """
 
     static let beforeStart = """

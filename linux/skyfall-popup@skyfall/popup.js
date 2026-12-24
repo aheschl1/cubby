@@ -1,6 +1,6 @@
 // Skyfall's question, drawn by the shell where the "is using your computer"
 // pill floats, and over it. No window, so the app below keeps the keyboard and
-// its open menu. Only a person's click or shortcut answers it.
+// its open menu. Only a person's click, shortcut or voice answers it.
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
@@ -13,6 +13,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
     appear, field, followContrast, giveKeysBack, Hint, isBeside, isPerson, label, mark, shownKeys, takeKeys,
 } from './common.js';
+import {isNo, isOneWord, isStop, isYes, SPOKEN} from './voice.js';
 
 // Clicks and keys that were on their way when it appeared do not count.
 const ARM_MS = 500;
@@ -22,9 +23,10 @@ const YES_KEYS = '<Control><Alt>y', NO_KEYS = '<Control><Alt>n';
 
 export class Popup {
     // `answered` is called once: (true, text), (false, text), or (null, '')
-    // when the shell takes the question away. With `mayDiffer` the person can
-    // write what to do instead, which is a no.
-    constructor(question, details, wantsText, monitor, answered, mayDiffer = false) {
+    // when the shell takes the question away. What was spoken has a remark for
+    // the model as well. With `mayDiffer` the person can write what to do
+    // instead, which is a no. `speak` has the button and the keys for that.
+    constructor(question, details, wantsText, monitor, answered, mayDiffer = false, speak = null) {
         this._answered = answered;
         this._grabs = new Map();
         this._monitor = monitor ?? Main.layoutManager.focusMonitor ?? Main.layoutManager.primaryMonitor;
@@ -64,10 +66,13 @@ export class Popup {
                 global.stage.set_key_focus(null);
                 return Clutter.EVENT_STOP;
             });
-            this._panel.add_child(field(this._entry));
+            this._panel.add_child(field(this._entry, ...speak ? [speak.button] : []));
         }
         this._hint = new Hint();
         this._panel.add_child(this._hint.actor);
+        this.sayHint = wantsText ? 'Say it' : 'Say “yes”, “no” or what to do instead';
+        this._speakHint = speak?.keys ? `${speak.keys} to speak` : null;
+        this._hint.set(this._speakHint);
         const row = new St.BoxLayout({style_class: 'skyfall-popup-buttons'});
         row.layout_manager.homogeneous = true;
         this._buttons = [
@@ -184,28 +189,35 @@ export class Popup {
 
     // What is going on with the microphone.
     tell(hint, level = null) {
-        this._hint.set(hint, level);
+        this._hint.set(hint ?? this._speakHint, level);
         this._place();
     }
 
-    // Spoken words only fill the field: the person has to send them.
-    hear(text, isAll) {
-        if (!this._entry)
-            return;
+    // What was said so far, or all of it: a yes, a no, or what to do instead.
+    // `voice` tells whether the microphone was open before the question was
+    // there, and whether it opened by itself.
+    hear(text, voice = null) {
         this._entry.text = text;
-        if (isAll) {
-            this.focus();
-            this.tell(this._wantsText ? 'Enter sends it' : 'Enter sends this instead of a yes. A yes has to be clicked, or Ctrl+Alt+Y');
+        if (!voice || !this._isArmed)
+            return;
+        const {isOlder, isByItself} = voice;
+        if (this._wantsText ? isStop(text) : isNo(text)) {
+            this._soon(() => this._no());
+        } else if (!isOlder && (this._wantsText ? !isByItself : isYes(text, isByItself))) {
+            this._soon(() => this.close(true, this._wantsText ? text : '', SPOKEN));
+        } else if (isOneWord(text) || isYes(text) || isByItself || this._wantsText) {
+            // More likely a yes or no misheard than something to do, or said
+            // before the question was there, or by somebody else.
+            if (!isByItself)
+                this.focus();
+            this.tell(this._wantsText || !isOneWord(text) ? 'Enter sends it' : 'Not sure you meant that. Say “yes” or “do it”, or “no”');
+        } else {
+            this._soon(() => this.close(false, text, SPOKEN));
         }
     }
 
-    no() {
-        if (this._isArmed)
-            this._soon(() => this._no());
-    }
-
     // It is gone before the answer is: the next click may be right below it.
-    close(agreed, text = '') {
+    close(agreed, text = '', remark = '') {
         giveKeysBack();
         if (!this._panel)
             return;
@@ -222,6 +234,6 @@ export class Popup {
         this._panel.destroy();
         this._panel = null;
         global.compositor.enable_unredirect();
-        this._answered(agreed, text);
+        this._answered(agreed, text, remark);
     }
 }

@@ -20,8 +20,10 @@ let usage = """
 
 /// The bar at the top of the screen, when that is what started this.
 nonisolated(unsafe) var bar: Bar?
+nonisolated(unsafe) var log: Log?
 
 func fail(_ message: String) -> Never {
+    log?.write("failed: \(message)")
     // `exit` would wait for the thread that reads what the bar says.
     if let bar { bar.send("end", [("how", .string("failed")), ("text", .string(message))]); _exit(1) }
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -30,6 +32,7 @@ func fail(_ message: String) -> Never {
 
 /// Unbuffered: an emergency stop must not swallow the log.
 func say(_ text: String, terminator: String = "\n") {
+    log?.write(text)
     if let bar { return bar.send(text.hasPrefix(" ") ? "note" : "step", [("text", .string(text.trimmingCharacters(in: .whitespaces)))]) }
     FileHandle.standardOutput.write(Data((text + terminator).utf8))
 }
@@ -85,6 +88,7 @@ let popupProgram = """
 let environment = ProcessInfo.processInfo.environment
 /// In the session's own folder, which is memory: it is gone after logging out.
 let conversationFile = environment["XDG_RUNTIME_DIR"].map { URL(fileURLWithPath: "\($0)/skyfall-conversation.json") }
+let settingsFolder = environment["HOME"].map { URL(fileURLWithPath: "\($0)/.config/skyfall") }
 let lockPath = "\(environment["XDG_RUNTIME_DIR"] ?? "/tmp")/skyfall-linux.pid"
 /// What an interruption has to cut off.
 let openAIModels = Mutex<[OpenAIModel]>([])
@@ -177,6 +181,14 @@ do {
         for element in screen.elements where element.enabled { say("  \(element.role) \"\(element.label)\"") }
         exit(0)
     }
+    let logging = environment["SKYFALL_LOG"] ?? "on"
+    if options.live, logging != "off", let settingsFolder {
+        log = Log(in: settingsFolder.appendingPathComponent("logs"))
+        let built = (try? FileManager.default.attributesOfItem(atPath: Bundle.main.executablePath ?? ""))?[.modificationDate] as? Date
+        log?.write("asked: \(goal.joined(separator: " "))")
+        log?.write("\(bar == nil ? "from a terminal" : "from the bar")\(continues ? ", goes on from the last request" : ""), terminal "
+            + "\(options.terminal ? "on" : "off"), careful \(options.careful ? "on" : "off"), program installed \(built.map { "\($0)" } ?? "?")")
+    }
     guard let backend = try ModelBackend.fromEnvironment() else { fail("Set SKYFALL_MODEL_ENDPOINT. See README.") }
     let model = try backend.makeModel()
     _ = try model.ensureReady()
@@ -186,13 +198,18 @@ do {
         try OpenAIModel(endpoint: $0, profile: .qwen, modelId: environment["SKYFALL_PLANNER_MODEL"],
             apiKey: environment["SKYFALL_PLANNER_API_KEY"], timeout: 120)
     } ?? (model as? OpenAIModel)
+    let watched = log.flatMap { log in planner.map { LoggedPlanner($0, log: log, whole: logging == "full") } }
     openAIModels.withLock { $0 = [model as? OpenAIModel, planner as? OpenAIModel].compactMap { $0 } }
     let agent = Agent(
         desktop: desktop, model: model, options: options,
         confirm: { step in
             // The word rules only name the step.
             let question = step.first?.isLowercase == true ? "May I \(step)?" : step
-            if let bar { return bar.ask(question).agreed }
+            if let bar {
+                let agreed = bar.ask(question).agreed
+                log?.write("asked: \(question)\n\(agreed ? "yes" : "no, or something else instead")")
+                return agreed
+            }
             // Only a person at a terminal can agree.
             guard isatty(0) == 1 else { return false }
             if let reply = popup(desktop, question) ?? dialog(desktop, [
@@ -228,7 +245,7 @@ do {
     }
     var outcome: Outcome
     while true {
-        if let planner, !rules {
+        if let planner = watched ?? planner, !rules {
             outcome = agent.run(
                 request, planner: planner, after: conversation, inbox: inbox,
                 remember: {
@@ -252,6 +269,7 @@ do {
         }
         tools.close()
         reader.close()
+        log?.write("\(how): \(text)")
         bar.send("end", [("how", .string(how)), ("text", .string(text))])
         _exit(0)
     } else {

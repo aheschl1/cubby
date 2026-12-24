@@ -322,14 +322,41 @@ struct OpenAgentTests {
             tools.window.app = "org.gnome.Ptyxis.desktop"
             return tools
         }
+        // Its own, from the request before.
+        var before = Conversation()
+        before.terminals = [1]
         let tools = shell(), person = Person()
-        #expect(run(ScriptedPlanner([step("type", id: 0, text: "ls ~/Documents\n")]), tools, picks: nil, person: person) == .answered("all done"))
+        #expect(run(ScriptedPlanner([step("type", id: 0, text: "ls ~/Documents\n")]), tools, picks: nil, person: person, after: before) == .answered("all done"))
         #expect(tools.acted == ["type_text", "press_key"] && person.asked.isEmpty)
         for command in ["sudo ls", "rm -rf /", "ls\nwhoami", "ls\t"] {
             let tools = shell()
-            _ = run(ScriptedPlanner([step("type", id: 0, text: command)]), tools, picks: nil, person: person)
+            _ = run(ScriptedPlanner([step("type", id: 0, text: command)]), tools, picks: nil, person: person, after: before)
             #expect(tools.acted.isEmpty)
         }
+    }
+
+    @Test("Nothing is typed into a terminal that was open before, and nobody is asked about it")
+    func theirTerminal() {
+        let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        let person = Person(), planner = ScriptedPlanner([step("type", id: 0, text: "ls"), step("press", text: "Enter"), step("type", id: -1, text: "ls")])
+        var after = Conversation()
+        _ = run(planner, tools, picks: nil, person: person, remember: { after = $0 })
+        #expect(planner.prompts[0].contains("the person's own") && planner.prompts[1].contains("NOT DONE"))
+        #expect(tools.acted.isEmpty && person.asked.isEmpty && after.terminals.isEmpty)
+    }
+
+    @Test("A terminal that comes up while it works is its own")
+    func otherTerminals() {
+        let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        let person = Person()
+        tools.onRead = { tools, _ in
+            // The first one closes by itself, and another opens.
+            if tools.window.id == 1, tools.calls.filter({ $0.tool == "focused_window" }).count > 6 { tools.window.id = 2 }
+        }
+        _ = run(ScriptedPlanner([step("wait"), step("type", id: 0, text: "ls")]), tools, picks: nil, person: person)
+        #expect(tools.acted == ["type_text", "press_key"] && person.asked.isEmpty)
     }
 
     @Test("Nothing is typed or clicked in the terminal it runs in")

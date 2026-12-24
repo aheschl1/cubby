@@ -1,6 +1,7 @@
 // What the question and the bar have in common.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
@@ -65,6 +66,19 @@ export function label(text, styleClass) {
         ellipsize: Pango.EllipsizeMode.NONE,
     });
     return it;
+}
+
+// Models like to write Markdown. The common marks become what they mean.
+const HEADING = /^#{1,6} +(.*?)#*$/gm, BULLET = /^( *)[-*+] +/gm, BOLD = /\*\*(\S(?:[^\n]*?\S)?)\*\*/g,
+    CODE = /`([^`\n]+)`/g, LINK = /\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g;
+
+function tidy(text) { return text.trim().replace(/\n{3,}/g, '\n\n').replace(BULLET, '$1•  ').replace(LINK, '$1 ($2)'); }
+
+export function unformatted(text) { return tidy(text).replace(HEADING, '$1').replace(BOLD, '$1').replace(CODE, '$1'); }
+
+export function formatted(it, text) {
+    it.clutter_text.set_markup(GLib.markup_escape_text(tidy(clipped(text)), -1)
+        .replace(HEADING, '<b>$1</b>').replace(BOLD, '<b>$1</b>').replace(CODE, '<tt>$1</tt>'));
 }
 
 // The same marks in the panel, the line and the bar, see icons/.

@@ -21,7 +21,7 @@ import argparse, fcntl, json, os, subprocess, sys, threading, time
 
 RATE, CHUNK = 16000, 512      # the detector takes 32 ms at a time
 NOTICE = 0.25                 # after this much quiet it transcribes, in case that was all
-PATIENCE, LONGEST = 6, 60     # seconds: nothing said; too long
+LONGEST = 60                  # seconds
 MODEL = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt", "silero_vad_v5.onnx")
 
 # Stands in for the microphone: 16 bit wav, any rate, then quiet.
@@ -51,7 +51,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--models", default=os.path.expanduser("~/.local/lib/skyfall/voice"))
     p.add_argument("--file")
-    p.add_argument("--pause", type=float, default=0.8, help="this much quiet ends it, in seconds")
+    p.add_argument("--pause", type=float, default=0.7, help="this much quiet ends it, in seconds")
+    p.add_argument("--patience", type=float, default=6, help="ends when nothing was said for this long, in seconds")
     p.add_argument("--threads", type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)))
     a = p.parse_args()
     if not all(os.path.isfile(f"{a.models}/{name}") for name in MODEL):
@@ -126,7 +127,7 @@ def main():
         elif spoke is not None:
             if text is None: text = transcribe()
             if now - last >= a.pause - NOTICE: break
-        elif now >= PATIENCE: break
+        elif now >= a.patience: break
         if now >= LONGEST: break
 
     mic.terminate()
