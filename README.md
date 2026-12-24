@@ -498,6 +498,22 @@ another way. `--rules` uses the word rules of `NextStep.swift` instead.
   `SKYFALL_MEMORY=off` switches it off; benchmarks need that, or an empty file.
 - Pointer clicks need a display scale of 100%.
 
+It can work on a desktop of its own while you go on with yours: a second GNOME
+Shell without a screen, started by `linux/own-desktop`, whose path goes into
+`SKYFALL_DESKTOP_PROGRAM`. Off by default. `SKYFALL_OWN_DESKTOP=on` makes it the
+usual place, `--own-desktop` and `--my-desktop` choose for one request, and so do
+your words ("in the background", "here on my screen"); a question to the model
+about your request alone decides that, before any screen is read.
+
+- Shared: your files and settings. Not shared: open windows and unsaved texts,
+  the clipboard, browser profiles and their sign-ins, passwords, mail and
+  calendar accounts, sound. Browsers start there with a profile of their own.
+- What is open there at the end stays, for the next request or for you:
+  `own-desktop watch` shows it, `own-desktop close` ends it unless something is
+  unsaved. Logging out ends it as well.
+- `scripts/test_own_desktop.sh` starts and ends one in your session and checks
+  that the session is as it was.
+
 `scripts/test_linux.sh` builds and tests the core and this agent. `Package.swift`
 lists only those on Linux, so building there rewrites `Package.resolved`; do
 not commit that change.

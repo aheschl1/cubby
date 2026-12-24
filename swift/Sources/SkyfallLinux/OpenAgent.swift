@@ -25,6 +25,9 @@ extension Agent {
     static let thinking = 600
     /// Tokens for the thoughts that a careful run starts and ends with.
     static let hardThinking = 3000
+    /// After as many steps the result is checked before it counts as done. On
+    /// a short request that would take as long as the request.
+    static let worthChecking = 8
 
     /// `answer` gets the person's reply to a question; nil when nobody is
     /// there. `conversation` is what went before; it is kept up to date in
@@ -70,15 +73,16 @@ extension Agent {
             /// What happened since the planner was last asked.
             var history = conversation.news
                 + [past.isEmpty ? PlannerPrompt.opening(goal: goal, apps: apps.map(\.name)) : PlannerPrompt.next(goal: goal)]
+                + PlannerPrompt.place(isApart: desktop.isApart, after: past)
                 + (memory?.begin(goal, after: past) ?? [])
             func keep(_ news: [String]) {
-                var now = Conversation()
+                var now = conversation.emptied()
                 (now.past, now.notes, now.news, now.terminals) = (past, notes, news, desktop.ours)
                 remember(now)
             }
             var stumbled = false, asksToSee = false
             /// Think hard about the next step: at the start, and when it wants to finish.
-            var ponders = options.careful, checked = !options.careful
+            var ponders = options.careful, checked = false
             var spelled = false
             if ponders { history.append(PlannerPrompt.beforeStart) }
             let sees = options.sight != .never
@@ -249,8 +253,8 @@ extension Agent {
                 }
 
                 switch step.kind {
-                case .done where !checked && options.live && steps > 0:
-                    (checked, ponders) = (true, true)
+                case .done where !checked && options.live && steps >= (options.careful ? 1 : Self.worthChecking):
+                    (checked, ponders, asksToSee) = (true, options.careful, sees)
                     history.append(PlannerPrompt.beforeDone(step.text))
                     log("   checking the result")
                     screen = try look()
@@ -328,7 +332,8 @@ extension Agent {
                     try reject("what you remember is only for the person to change: they can say so, or edit that file", orStop: "I don't touch my own memory.")
                     continue
                 }
-                if [.type, .add].contains(step.kind), let why = doubt(step.text) {
+                // A shell says by itself that there is no such file.
+                if [.type, .add].contains(step.kind), !shell, let why = doubt(step.text) {
                     try reject(why, orStop: "I can't find a next step that works.")
                     continue
                 }

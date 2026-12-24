@@ -73,6 +73,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private let installed: [AppRef]
     /// Whether it may use the pointer and the keyboard themselves.
     private let keyboard: Bool
+    /// A desktop of its own, where the person is not.
+    let isApart: Bool
     private let launch: @Sendable (AppRef) throws -> Void
     private let launchWindow: @Sendable (AppRef) throws -> Void
     /// The window of the terminal this program was started in.
@@ -89,11 +91,11 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// The closures are what tests replace.
     public init(
         tools: any ToolServer, reader: any TreeReader, apps: [AppRef] = DesktopEntries.installed(),
-        keyboard: Bool = false,
+        keyboard: Bool = false, isApart: Bool = false,
         launch: @escaping @Sendable (AppRef) throws -> Void = DesktopEntries.launch,
         launchWindow: @escaping @Sendable (AppRef) throws -> Void = DesktopEntries.launchWindow
     ) {
-        self.launchWindow = launchWindow
+        (self.launchWindow, self.isApart) = (launchWindow, isApart)
         (self.tools, self.reader, self.installed, self.keyboard, self.launch) = (tools, reader, apps, keyboard, launch)
     }
 
@@ -119,8 +121,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// earlier requests.
     func noteTerminals(ours: Set<Int>) {
         let open = ((try? windows()) ?? []).filter { isTerminalApp("\($0.windowApp ?? "") \($0.windowClass ?? "")") }.compactMap(\.windowId)
-        self.ours = ours.intersection(open)
-        theirs = Set(open).subtracting(ours)
+        self.ours = isApart ? Set(open) : ours.intersection(open)
+        theirs = Set(open).subtracting(self.ours)
     }
 
     /// Whoever started it sits at this desktop, and not at the far end of ssh.
@@ -234,7 +236,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private func act(_ tool: String, _ arguments: [(String, JSONValue)]) throws {
         guard let bar else { return try send(tool, arguments) }
         try bar.inbox.send {
-            guard ["click", "scroll"].contains(tool) else { return try send(tool, arguments) }
+            guard ["click", "scroll"].contains(tool), !isApart else { return try send(tool, arguments) }
             try bar.outOfTheWay(for: "click") { try send(tool, arguments) }
         }
     }
@@ -464,7 +466,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("skyfall-\(UUID().uuidString).png")
         removeWhenStopped(file)
         func take() throws -> JSONValue { try tools.call("screenshot", [("screenshot_file_path", .string(file.path))]) }
-        let reply = try bar?.outOfTheWay(for: "picture", take) ?? take()
+        let reply = try isApart ? take() : bar?.outOfTheWay(for: "picture", take) ?? take()
         if let width = reply.get("coordinate_width")?.doubleValue, let height = reply.get("coordinate_height")?.doubleValue,
             width > 0, height > 0 { return (file, width, height) }
         let size = try imagePixelSize(file)

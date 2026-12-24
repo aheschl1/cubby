@@ -152,6 +152,7 @@ enum PlannerPrompt {
         - Prefer keys to clicks: one "type" for whatever takes its input from the keyboard, with id -1 when it is no listed \
         field, instead of clicking its buttons one by one, and a shortcut you are sure of instead of a way through menus.
         - Work through every part of the goal, in order. Not done until all parts are.
+        - Let the computer do sums, counts and long comparisons, with a formula or a command, not your head.
         - Look at the results of your last steps. If one had no effect, try another way, never the same again.
         - NOT DONE and FAILED steps tell you why. FAILED may still have happened: check the screen, then go another way.
         - Only use ids from the current list. Never invent facts: read them from the screen.
@@ -294,6 +295,20 @@ enum PlannerPrompt {
         """
     }
 
+    /// Which desktop it is on, when that is another than last time.
+    static func place(isApart: Bool, after past: [OpenAIModel.Turn]) -> [String] {
+        let last = past.last { $0.user.contains(apart) || $0.user.contains(together) }
+        return isApart == (last?.user.contains(apart) ?? false) ? [] : [isApart ? apart : together]
+    }
+
+    private static let apart = """
+        You are on a desktop of your own now, out of the person's sight, while they go on working on theirs. You share their files: save \
+        what you make there, and say in the answer where it is. Not here are their open windows and unsaved texts, their sign-ins and browser \
+        tabs, their mail and calendar, and their clipboard; there is no sound, and settings you change here don't change theirs. When the goal can't be \
+        reached without one of those, finish with "done" and say that it has to be done on their desktop.
+        """
+    private static let together = "You are on the person's own desktop now. The windows of your own desktop are not here."
+
     static func interrupted(_ words: String) -> String {
         "The person interrupts and says: \"\(words)\". This goes before anything else: it may correct, add to, or replace what you were doing"
     }
@@ -336,8 +351,9 @@ enum PlannerPrompt {
         """
         You want to finish with: "\(summary)"
         Check it first, as somebody who did not do the work. Take the goal part by part: is it met, and what proves it? Your \
-        notes and what you typed prove nothing: compare the result, as it is now, with the source it came from. Is \
-        everything else still as it was? Checking means looking only: never do a finished step again to prove it, since that \
+        notes and what you typed prove nothing: compare the result, as it is now, with the source it came from. Did you open \
+        everything that the goal names or that a page or file on the way points to, rules and remarks included? Were sums and \
+        counts done by the computer and not in your head? Is everything else still as it was? Checking means looking only: never do a finished step again to prove it, since that \
         sends, books or adds it twice. If any part is not proven, look at the source or the result now, or repair it. \
         If all is proven, finish with "done".
         """

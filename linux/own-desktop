@@ -1,0 +1,197 @@
+#!/bin/bash
+# Skyfall's own desktop: a second GNOME Shell without a screen, on which it can work while the person works on theirs.
+#   own-desktop start           start it unless it runs, and print its environment
+#   own-desktop close           ask its windows to close, and end it when they did; else say which are left
+#   own-desktop close --anyway  end it, whatever is unsaved
+#   own-desktop open FILE [new] start an app by its .desktop file, or open another window of it
+#   own-desktop windows         the titles of its windows, one to a line; fails when it does not run
+#   own-desktop watch           show it in a window
+# What is the person's stays apart: their session bus, runtime folder, pointer, keyboard, clipboard and windows, and what
+# their apps keep, since many apps pass a request on to where they run already. Shared are the home folder and the settings.
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+theirs=/run/user/$UID R=$theirs/skyfall-desktop UNIT=skyfall-desktop.service BUS=unix:abstract=/tmp/dbus-skyfall-$UID W=wayland-77
+S=${SKYFALL_DESKTOP_STATE:-$HOME/.local/share/skyfall/desktop}
+# These two lie among the person's own, since the sandbox of snaps lets them open no others.
+SOCKETS=("$theirs/$W" "$theirs/at-spi/bus_77")
+# New at each start, and only what was started there has it: that is how the rest is found at the end.
+ID=$(cat "$R/id" 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+inside=(
+  XDG_RUNTIME_DIR="$R" DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DISPLAY=$W
+  XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_DESKTOP=ubuntu DESKTOP_SESSION=ubuntu
+  XDG_CONFIG_HOME="$S/config" XDG_DATA_HOME="$S/data" XDG_STATE_HOME="$S/state" XDG_CACHE_HOME="$S/cache"
+  XDG_DATA_DIRS="$HOME/.local/share:${XDG_DATA_DIRS:-/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share:/var/lib/snapd/desktop}"
+  DCONF_PROFILE="$R/profile" XDG_DESKTOP_PORTAL_DIR="$R/portals" AT_SPI_BUS_ADDRESS="unix:path=${SOCKETS[1]}"
+  # The person's files are mounted already, in their session.
+  GVFS_DISABLE_FUSE=1
+  # Not its login session: it would lock with it, and its password prompts would come up on the person's screen.
+  DBUS_SYSTEM_BUS_ADDRESS="$BUS"
+  # Tells the extension that this is the place, and where the person's service manager is.
+  SKYFALL_DESKTOP="unix:path=$theirs/bus" SKYFALL_DESKTOP_ID="$ID"
+)
+# The way to the person's X11 apps.
+theirX=(-u DISPLAY -u XAUTHORITY -u GNOME_SETUP_DISPLAY)
+ask() { # METHOD of the extension, and its arguments
+  timeout 5 gdbus call --address "$BUS" --dest org.gnome.Shell --object-path /org/skyfall/Desktop --method "org.skyfall.Desktop.$1" "${@:2}"
+}
+
+# ('One\nTwo',) or ("It's",): the text in it.
+unquoted() { /usr/bin/python3 -I -c 'import ast, sys; print(ast.literal_eval(sys.argv[1] or "(\"\",)")[0])' "$1"; }
+
+prepare() {
+  mkdir -p -m700 "$S" "$R" "$theirs/at-spi"
+  mkdir -p "$S"/{config/dconf,data/applications,data/gnome-shell/extensions,state,cache} "$R"/{services,portals} ~/.local/share/{Trash,fonts} ~/.config/gtk-3.0
+  echo "$ID" > "$R/id"
+  # Terminals put their shells under the care of the service manager.
+  ln -sfnT "$theirs/systemd" "$R/systemd"
+  # What they do share. The rest of ~/.config and ~/.local/share is what apps keep for themselves.
+  local it
+  for it in user-dirs.dirs user-dirs.locale gtk-3.0 gtk-4.0 fontconfig mimeapps.list git dconf/user; do
+    [ ! -e "$HOME/.config/$it" ] || ln -sfnT "$HOME/.config/$it" "$S/config/$it"
+  done
+  for it in Trash fonts; do ln -sfnT "$HOME/.local/share/$it" "$S/data/$it"; done
+  ln -sfnT "$here/skyfall-desktop@skyfall" "$S/data/gnome-shell/extensions/skyfall-desktop@skyfall"
+  browsers
+  # Chrome shows its terms once for each profile. Who has been through that is not asked again.
+  for it in google-chrome chromium; do
+    [ ! -e "$HOME/.config/$it/First Run" ] || { mkdir -p "$S/config/$it"; touch "$S/config/$it/First Run"; }
+  done
+
+  # Only what a desktop needs, and the apps. Mail, calendar, accounts and passwords have one server per person, which
+  # must not run twice.
+  rm -f "$R"/services/*
+  local dir name
+  for dir in /usr/share "$HOME/.local/share"; do for it in "$dir"/dbus-1/services/*.service; do
+    name=${it##*/} name=${name%.service}
+    case $name in
+      ca.desrt.dconf|org.a11y.Bus|org.freedesktop.portal.Desktop|org.freedesktop.impl.portal.desktop.gtk|org.freedesktop.impl.portal.desktop.gnome|org.freedesktop.FileManager1|org.gtk.vfs.Daemon) ;;
+      *) [ -e "$dir/applications/$name.desktop" ] || continue;;
+    esac
+    # The person's service manager would start it on their desktop.
+    sed '/^SystemdService=/d' "$it" > "$R/services/$name.service"
+  done; done
+  # It names the socket after the display.
+  sed -i "s#^Exec=#&/usr/bin/env XDG_RUNTIME_DIR=$theirs DISPLAY=:77 #" "$R/services/org.a11y.Bus.service"
+  cat > "$R/bus.conf" <<-C
+	<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+	<busconfig><type>session</type><keep_umask/><listen>$BUS</listen><auth>EXTERNAL</auth><servicedir>$R/services</servicedir>
+	<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+	C
+
+  # File dialogs are the usual ones, a window of Files. The other backend's have the same owner as its permission dialogs,
+  # which Skyfall leaves alone. Pointer and keyboard are our extension's, which asks nobody.
+  cp /usr/share/xdg-desktop-portal/portals/{gtk,gnome}.portal "$R/portals/"
+  local ours=skyfall P=org.freedesktop.impl.portal
+  printf '[portal]\nDBusName=%s.desktop.%s\nInterfaces=%s.RemoteDesktop;%s.ScreenCast\n' $P $ours $P $P > "$R/portals/$ours.portal"
+  printf '[preferred]\ndefault=gtk\n%s.FileChooser=gnome\n%s.RemoteDesktop=%s\n%s.ScreenCast=%s\n' $P $P $ours $P $ours > "$R/portals/portals.conf"
+
+  # The person's settings show through, and what is set here stays here. No "-" in the name: it becomes part of a D-Bus path.
+  printf 'user-db:skyfall_desktop\nuser-db:user\n' > "$R/profile"
+  env "${theirX[@]}" "${inside[@]}" dbus-run-session --config-file="$R/bus.conf" -- dconf load / 2>/dev/null <<-C
+	[org/gnome/shell]
+	enabled-extensions=['computer-use-linux@avifenesh.dev', 'skyfall-desktop@skyfall']
+	disabled-extensions=@as []
+	disable-user-extensions=false
+	welcome-dialog-last-shown-version='999'
+	[org/gnome/desktop/interface]
+	enable-animations=false
+	toolkit-accessibility=true
+	[org/gnome/desktop/session]
+	idle-delay=uint32 0
+	[org/gnome/desktop/screensaver]
+	lock-enabled=false
+	[org/gnome/system/wsdd]
+	display-mode='disabled'
+	[org/gnome/desktop/background]
+	picture-options='none'
+	primary-color='#2c3e50'
+	C
+}
+
+# Snaps, and Firefox, keep their profile where it was, whatever the environment says. One that the person has open would
+# get the request, so these get a launcher with a profile of its own.
+browsers() {
+  local f prog name option profile
+  rm -f "$S"/data/applications/*.desktop
+  # The first folder that has a launcher wins.
+  grep -lE '^Exec=.*(firefox|/snap/bin/)' {"$HOME/.local/share",/usr/local/share,/usr/share,/var/lib/snapd/desktop}/applications/*.desktop 2>/dev/null | while read -r f; do
+    [ ! -e "$S/data/applications/${f##*/}" ] || continue
+    # The program is the first word that is neither env nor a setting for it.
+    prog=$(awk -F= '/^Exec=/ { n = split(substr($0, 6), words, " "); for (i = 1; i <= n; i++) if (words[i] != "env" && words[i] !~ /^[A-Za-z_]+=/) { gsub(/"/, "", words[i]); print words[i]; exit } }' "$f")
+    name=${prog##*/}
+    if [[ $name == firefox* ]]; then option="--profile "
+    elif [[ $prog == /snap/bin/* ]] && [ -n "$(find -L "/snap/${name%%.*}/current" -maxdepth 5 -name chrome_100_percent.pak -print -quit 2>/dev/null)" ]; then option=--user-data-dir=
+    else continue; fi
+    if [ -d "/snap/${name%%.*}" ]; then profile=$HOME/snap/${name%%.*}/common/skyfall-desktop; else profile=$S/config/$name; fi
+    mkdir -p "$profile"
+    [[ $name != firefox* ]] || cat > "$profile/user.js" <<-J
+	user_pref("browser.aboutwelcome.enabled", false);
+	user_pref("browser.shell.checkDefaultBrowser", false);
+	user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+	J
+    awk -v prog="$prog" -v option="$option$profile" '
+      /^Exec=/ { n = index($0, prog); if (n) { n += length(prog); if (substr($0, n, 1) == "\"") n++; $0 = substr($0, 1, n - 1) " " option substr($0, n) } }
+      !/^DBusActivatable=/' "$f" > "$S/data/applications/${f##*/}"
+  done
+}
+
+start() {
+  if ! systemctl --user --quiet is-active $UNIT || ! ask Windows >/dev/null 2>&1; then
+    systemctl --user stop $UNIT 2>/dev/null || true
+    # Left by one whose end nobody saw. The next one has an id of its own.
+    if [ -e "$R/id" ]; then sweep; exec "$0" start; fi
+    rm -rf "${SOCKETS[@]}" "${SOCKETS[0]}.lock" "$R"
+    prepare
+    # One unit: whatever ends it, by itself, by a crash or by logging out, ends all that runs in it.
+    systemd-run --user --quiet --collect --unit=$UNIT --description="Skyfall's own desktop" --service-type=notify -p NotifyAccess=all \
+      -p TimeoutStartSec=30 -p TimeoutStopSec=5 -p PartOf=graphical-session.target -p ExecStop="-$(readlink -f "$0") goodbye" \
+      -p ExecStopPost="$(readlink -f "$0") sweep" \
+      -- /usr/bin/env "${theirX[@]}" "${inside[@]}" dbus-run-session --config-file="$R/bus.conf" -- "$(readlink -f "$0")" run
+    for _ in $(seq 200); do ask Windows >/dev/null 2>&1 && break; sleep .05; done
+    ask Windows >/dev/null 2>&1 || { echo "It did not start: journalctl --user -u $UNIT" >&2; systemctl --user stop $UNIT; exit 1; }
+  fi
+  # Last, so that who reads this knows that there is a desktop, and not half of one.
+  printf '%s\n' "${inside[@]}"; ask Display | sed "s/^('\(.*\)', '\(.*\)')$/DISPLAY=\1\nXAUTHORITY=\2/"
+}
+
+# In the unit. The shell looks for the accessibility bus as it starts.
+run() {
+  # Anything that looks for its sockets by this folder would take the place of the person's, as the accessibility bus did.
+  [ "$XDG_RUNTIME_DIR" = "$R" ] && [ "$DBUS_SESSION_BUS_ADDRESS" != "unix:path=$theirs/bus" ] || { echo "not in a session of its own" >&2; exit 1; }
+  gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress >/dev/null
+  ln -s "${SOCKETS[0]}" "$R/$W"
+  # The sound and screen server is for its picture alone: apps here stay silent.
+  PIPEWIRE_REMOTE="$theirs/pipewire-0" exec gnome-shell --headless --mode=user --virtual-monitor "${SKYFALL_DESKTOP_SIZE:-1440x900}" --wayland-display="${SOCKETS[0]}"
+}
+
+# After it ended, however it did: also what had left the unit, such as the shells of a terminal. Never by a name, which
+# the person's own programs have as well.
+sweep() {
+  if [ -e "$R/id" ]; then
+    # A program there can hand its environment to all that the service manager starts from then on.
+    if systemctl --user show-environment | grep -qxF "SKYFALL_DESKTOP_ID=$ID"; then systemctl --user unset-environment SKYFALL_DESKTOP SKYFALL_DESKTOP_ID
+    else grep -lsazxF "SKYFALL_DESKTOP_ID=$ID" /proc/[0-9]*/environ | cut -d/ -f3 | grep -vxE "$$|$PPID" | xargs -r kill 2>/dev/null || true; fi
+  fi
+  rm -rf --one-file-system "${SOCKETS[@]}" "${SOCKETS[0]}.lock" "$R"
+}
+
+case ${1:-} in
+start) start;;
+# Also at logout: what saves by itself when it is closed gets to do so.
+goodbye) ask Close >/dev/null 2>&1;;
+sweep) sweep;;
+run) run;;
+close)
+  systemctl --user --quiet is-active $UNIT || exit 0
+  if [ "${2:-}" != --anyway ]; then
+    left=$(ask Close 2>/dev/null) || left="('',)"
+    # The titles come as one text, the way gdbus writes it.
+    left=$(unquoted "$left")
+    [ -z "$left" ] || { printf 'Still open, since something may be unsaved there:\n%s\n' "$left"; exit 3; }
+  fi
+  systemctl --user stop $UNIT;;
+open) ask Open "$2" "$([ "${3:-}" = new ] && echo true || echo false)" >/dev/null;;
+windows) unquoted "$(ask Windows 2>/dev/null)" | grep . || ask Windows >/dev/null 2>&1;;
+watch) exec /usr/bin/python3 -I "$here/watch.py" "$BUS";;
+*) sed -n '2,8s/^# //p' "$0"; exit 1;;
+esac

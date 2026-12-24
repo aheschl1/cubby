@@ -533,6 +533,36 @@ struct OpenAgentTests {
         #expect(typed.count == 3 && typed.joined() == text)
     }
 
+    @Test("A long run is checked once before it is done, a short one is not", arguments: [Agent.worthChecking - 1, Agent.worthChecking])
+    func checksLongRuns(count: Int) {
+        let tools = FakeTools(shop), planner = ScriptedPlanner((0..<count).map { step("type", id: 2, text: "word \($0)") })
+        // Each step shows.
+        tools.onAct = { tools, _ in tools.window.title += "." }
+        #expect(run(planner, tools, picks: nil) == .answered("all done"))
+        let isLong = count == Agent.worthChecking
+        #expect(planner.prompts.count == count + (isLong ? 2 : 1))
+        #expect(planner.prompts.last?.contains("You want to finish with: \"all done\"") == isLong)
+    }
+
+    @Test("The parts of a date are fields of their own, typed into by keys")
+    func dates() {
+        func part(_ index: Int, _ name: String, parent: Int, text: String? = nil, value: Double = 0) -> JSONValue {
+            guard case .object(let fields) = control(index, "spin button", name, parent: parent, states: ["focusable"], action: nil) else { return .null }
+            return .object(fields + [("value", .number(value)), ("min", .number(0)), ("max", .number(0))] + (text.map { [("text", .object([("content", .string($0))]))] } ?? []))
+        }
+        // As Firefox says it, and as Chrome does.
+        let page = [
+            control(1, "document web", "Page", action: nil), control(2, "date editor", "Arrival", parent: 1, action: nil), part(3, "Month", parent: 2, text: "mm"),
+            part(4, "Day", parent: 2, text: "04"), control(5, "date editor", "Departure", parent: 1, action: nil), part(6, "Month Departure", parent: 5),
+            part(7, "Year Departure", parent: 5, value: 2027),
+        ]
+        let parts = Roles.elements(page, keyboard: true).filter { $0.role == "AXTextField" }
+        #expect(parts.map(\.label) == ["Arrival: Month", "Arrival: Day", "Month Departure", "Year Departure"])
+        #expect(parts.map { $0.node?.value } == ["mm", "04", "", "2027"] && parts.allSatisfy { $0.enabled && $0.node?.keysOnly == true })
+        // Not outside a page, where the field for the number is beside it.
+        #expect(Roles.elements([part(1, "Width", parent: 0)], keyboard: true).isEmpty)
+    }
+
     @Test("A sum is typed, not clicked together")
     func spells() {
         func screen(_ field: JSONValue) -> Screen {

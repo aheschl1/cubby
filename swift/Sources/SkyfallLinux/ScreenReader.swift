@@ -43,7 +43,9 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
     private let pipe: LinePipe
     private let lock = NSLock()
 
-    public init() throws { pipe = try LinePipe("/usr/bin/python3", ["-I", "-u", "-c", Self.program], timeout: 8) }
+    public init(environment: [String: String] = [:]) throws {
+        pipe = try LinePipe("/usr/bin/python3", ["-I", "-u", "-c", Self.program], timeout: 8, environment: environment)
+    }
 
     public func read(pid: Int32, title: String) throws -> Reading {
         let reply = try ask([("read", .int(Int(pid))), ("title", .string(title))])

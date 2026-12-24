@@ -38,6 +38,8 @@ struct Names {
         for pair in Self.pairs(text) {
             // "The" or "New" goes with anything.
             guard let known = after[pair.first], !known.contains(pair.second), known.count <= 5,
+                // "Dear Ada": the second is a first name itself.
+                after[pair.second] == nil,
                 !lowercase.contains(Substring(pair.first.lowercased())) else { continue }
             return ("\(pair.first) \(pair.second)", known.sorted().map { "\(pair.first) \($0)" })
         }

@@ -158,7 +158,8 @@ export default class SkyfallExtension extends Extension {
             this._bar.open();
         });
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const switches = [['May use the terminal', 'SKYFALL_TERMINAL', 'on'], ['Careful mode (much slower)', 'SKYFALL_CAREFUL', 'off']]
+        const switches = [['May use the terminal', 'SKYFALL_TERMINAL', 'on'],
+            ['Works on its own desktop', 'SKYFALL_OWN_DESKTOP', 'off'], ['Careful mode (much slower)', 'SKYFALL_CAREFUL', 'off']]
             .map(([name, key, otherwise]) => {
                 const item = new PopupMenu.PopupSwitchMenuItem(name, false);
                 item.connect('toggled', (_item, on) => {
@@ -169,6 +170,9 @@ export default class SkyfallExtension extends Extension {
                 menu.addMenuItem(item);
                 return () => item.setToggleState(Settings.get(key, otherwise) === 'on');
             });
+        const {desktop} = this._bar;
+        const watch = menu.addAction('Show its own desktop', () => desktop.watch());
+        const close = menu.addAction('Close its own desktop', () => this._bar.show('Close your own desktop', desktop.closeCommand));
         menu.addAction('Open the logs', () => {
             const logs = Settings.FILE.get_parent().get_child('logs');
             GLib.mkdir_with_parents(logs.get_path(), 0o700);
@@ -183,6 +187,8 @@ export default class SkyfallExtension extends Extension {
             switches.forEach(update => update());
             memory.visible = Settings.MEMORY.query_exists(null);
             stop.visible = this._bar.isWorking;
+            watch.visible = desktop.isRunning;
+            close.visible = desktop.isRunning && !this._bar.isWorking;
             fresh.visible = check.visible = !this._bar.isWorking;
         });
     }

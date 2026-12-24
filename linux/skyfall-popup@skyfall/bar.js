@@ -17,6 +17,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
     appear, field, followContrast, formatted, giveKeysBack, Hint, isBeside, isPerson, label, mark, onlyPerson, takeKeys, unformatted,
 } from './common.js';
+import {OwnDesktop} from './desktop.js';
 import {PILL_TOP, Popup} from './popup.js';
 import {Run} from './run.js';
 import * as Settings from './settings.js';
@@ -79,6 +80,8 @@ export class Bar {
         this._group = null;
         // As the settings say; null when something else has the keys.
         this.speakKeys = null;
+        // While the person uses it, Skyfall waits.
+        this.desktop = new OwnDesktop(() => this._goOn());
         this._build();
         this._monitorsId = Main.layoutManager.connect('monitors-changed', () => this._place());
         // The panel above it grows with Large Text.
@@ -107,6 +110,8 @@ export class Bar {
         this._newButton = this._small('list-add-symbolic', 'New', () => this.forget(), true);
         this._newButton.accessible_name = 'New conversation';
         top.add_child(this._newButton);
+        this._watchButton = this._small('view-reveal-symbolic', 'Show its own desktop', () => this.desktop.watch());
+        top.add_child(this._watchButton);
         top.add_child(this._small('open-menu-symbolic', 'Menu and settings', () => this._openMenu()));
         this._closeButton = this._small('window-close-symbolic', 'Close', () => this.close());
         top.add_child(this._closeButton);
@@ -397,7 +402,7 @@ export class Bar {
 
     _goOn() {
         this._hold = null;
-        this._run?.send({pause: false});
+        this._run?.send({pause: this.desktop.isTaken});
         this._update();
     }
 
@@ -454,6 +459,7 @@ export class Bar {
         this._newButton.visible = items.length > 0 && !this._run;
         this._stopButton.visible = this._pillStop.visible = this._run !== null;
         this._pillClose.visible = !this._run;
+        this._watchButton.visible = this.desktop.isRunning;
         // While it works this one does not end anything.
         const [icon, name] = this._run ? ['go-up-symbolic', 'Make it small. It works on'] : ['window-close-symbolic', 'Close'];
         this._closeButton.child.get_first_child().icon_name = icon;
@@ -468,7 +474,7 @@ export class Bar {
     // The title, the line and the marks, from what is going on.
     _update() {
         const look = this._voice ? 'listening' : !this._run ? this._result?.look ?? 'idle'
-            : this._hold === 'held' ? 'held' : this._phase;
+            : this._hold === 'held' || this.desktop.isTaken ? 'held' : this._phase;
         mark(this._mark, look);
         mark(this._pillMark, look);
         this._title.text = TITLES[look];
@@ -765,6 +771,8 @@ export class Bar {
             // It may still be thinking about what it learned.
             this._last?.stop();
             this._run = this._last = new Run(text, goesOn, event => this._heard(event));
+            if (this.desktop.isTaken)
+                this._run.send({pause: true});
         } catch (error) {
             this._end({how: 'failed', text: error.message});
             return;
@@ -780,6 +788,10 @@ export class Bar {
             if (event.text.startsWith('you said: '))
                 break;
             this._take(event);
+            break;
+        case 'desktop':
+            if (event.own)
+                this.desktop.begin();
             break;
         case 'thinking':
             this._phase = 'thinking';
@@ -891,6 +903,7 @@ export class Bar {
         this._stopListening();
         this._popup?.close(null);
         run?.stop();
+        this.desktop.destroy();
         if (run)
             items.push({kind: 'stopped', text: 'Stopped, because the screen was locked.'});
         this._clearPause();

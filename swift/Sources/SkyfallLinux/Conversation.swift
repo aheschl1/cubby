@@ -14,6 +14,28 @@ public struct Conversation: Equatable, Sendable {
     var news: [String] = []
     /// Windows of the terminals it opened, the only ones it types into.
     var terminals: Set<Int> = []
+    /// The desktop that the person asked for, if they did.
+    var asked: Place?
+    /// The one it was on last.
+    private(set) var isApart = false
+
+    /// Where it goes on: what the person says now counts, then what they said
+    /// before, then the setting.
+    public mutating func move(asked now: Place?, isUsuallyApart: Bool) -> Place {
+        asked = now ?? asked
+        let place = asked ?? (isUsuallyApart ? .own : .theirs)
+        // They are on the other one.
+        if isApart != (place == .own) { terminals = [] }
+        isApart = place == .own
+        return place
+    }
+
+    /// The same place, with nothing in it yet.
+    func emptied() -> Conversation {
+        var new = Conversation()
+        (new.asked, new.isApart) = (asked, isApart)
+        return new
+    }
 
     public init() {}
 
@@ -30,6 +52,7 @@ public struct Conversation: Equatable, Sendable {
         }
         (notes, news) = (strings("notes"), strings("news"))
         terminals = Set(json.get("terminals")?.arrayValue?.compactMap(\.intValue) ?? [])
+        (asked, isApart) = (json.get("asked")?.stringValue.flatMap(Place.init), json.get("apart")?.boolValue == true)
     }
 
     /// For this user's eyes only, and never half written.
@@ -38,6 +61,7 @@ public struct Conversation: Equatable, Sendable {
             ("past", .array(past.map { .array([.string($0.user), .string($0.reply), .string($0.reasoning)]) })),
             ("notes", .array(notes.map { .string($0) })), ("news", .array(news.map { .string($0) })),
             ("terminals", .array(terminals.sorted().map { .int($0) })),
+            ("apart", .bool(isApart)), ("asked", asked.map { .string($0.rawValue) } ?? .null),
         ]))
         let draft = file.path + ".new"
         guard FileManager.default.createFile(atPath: draft, contents: Data(json.utf8), attributes: [.posixPermissions: 0o600]) else { return }

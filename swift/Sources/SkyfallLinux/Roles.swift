@@ -147,6 +147,8 @@ enum Roles {
             let secure = atspi == "password text"
             let above = parents(node), inPage = above.contains { role($0) == "document web" }
             guard states.contains("showing") || inPage && states.contains("visible") else { continue }
+            // The month of a date, or the like: takes keys, though no page says that it is editable.
+            let isPart = inPage && atspi == "spin button" && states.contains("focusable") && states.isDisjoint(with: ["editable", "read-only"])
             let mapped: String
             if secure {
                 mapped = "AXSecureTextField"
@@ -154,6 +156,8 @@ enum Roles {
                 mapped = "AXTextArea"
             } else if states.contains("editable"), !states.contains("read-only"), editable.contains(atspi) {
                 mapped = states.contains("multi-line") ? "AXTextArea" : "AXTextField"
+            } else if isPart {
+                mapped = "AXTextField"
             } else if let name = names[atspi] {
                 mapped = name
             } else {
@@ -174,6 +178,9 @@ enum Roles {
             if secure { label = node.get("name")?.stringValue.map(cleaned) ?? "Password" }
             if label.isEmpty { label = cleaned(description) }
             if label.isEmpty, isField { label = "Text" }
+            // "Month" alone does not say of which date.
+            if let whole = above.first?.get("name")?.stringValue.map(cleaned), !whole.isEmpty, isPart || role(above[0]) == "date editor",
+                isField, !label.contains(whole) { label = "\(whole): \(label)" }
             // Still a control that somebody may need, when it is one for sure.
             let nameless = label.isEmpty && (mapped == "AXSlider" || ["AXButton", "AXPopUpButton", "AXSwitch", "AXCheckBox"].contains(mapped)
                 && states.contains("focusable"))
@@ -208,7 +215,8 @@ enum Roles {
                 let held = node.get("text")?.get("content")?.stringValue
                 if isField { live.value = atspi == "terminal" ? held ?? "" : String((held ?? "").prefix(maxValue)) }
                 live.isTerminal = atspi == "terminal"
-                live.keysOnly = node.get("keys_only")?.boolValue == true
+                if isPart, live.value?.isEmpty != false, let number = node.get("value")?.doubleValue, number != 0 { live.value = "\(Int(number))" }
+                live.keysOnly = isPart || node.get("keys_only")?.boolValue == true
                 if mapped == "AXPopUpButton" { live.value = node.get("selected")?.stringValue.map(cleaned) }
                 live.isNameless = nameless && mapped != "AXSlider"
                 if mapped == "AXSlider" {

@@ -14,6 +14,8 @@ let usage = """
     --keyboard allows shortcuts and lists that only answer to keys; GNOME asks
     for permission the first time.
     --continue goes on from the last request, if that was within the hour.
+    --own-desktop works on a hidden desktop of its own, --my-desktop on yours.
+    Without them your words decide, then SKYFALL_OWN_DESKTOP=on.
     --rules plans with word rules instead of the model: quick, simple requests.
     The model comes from SKYFALL_MODEL_ENDPOINT (see README).
     """
@@ -110,7 +112,7 @@ do {
     if arguments == ["stop"] { stopRunning() }
     var options = AgentOptions()
     var goal: [String] = []
-    var rules = false, continues = false
+    var rules = false, continues = false, place: Place?
     options.maxSteps = 60
     options.sight = .needed
     options.thinking = 1500
@@ -121,6 +123,8 @@ do {
         case "--keyboard": options.keyboard = true
         case "--rules": rules = true
         case "--continue": continues = true
+        case "--own-desktop": place = .own
+        case "--my-desktop": place = .theirs
         case "--bar":
             let inbox = Inbox(interrupt: { openAIModels.withLock { $0.forEach { $0.cancel() } } })
             bar = Bar(inbox: inbox) { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) }
@@ -161,10 +165,10 @@ do {
     ftruncate(lock, 0)
     _ = "\(getpid())".withCString { write(lock, $0, strlen($0)) }
 
-    let tools = try MCPClient(command: environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux")
+    var tools = try MCPClient(command: environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux")
     installEmergencyStop()
     defer { tools.close() }
-    let reader = try ScreenReader()
+    var reader = try ScreenReader()
     defer { reader.close() }
     let desktop = LinuxDesktop(tools: tools, reader: reader, keyboard: options.keyboard)
     desktop.bar = bar
@@ -200,8 +204,31 @@ do {
     } ?? (model as? OpenAIModel)
     let watched = log.flatMap { log in planner.map { LoggedPlanner($0, log: log, whole: logging == "full") } }
     openAIModels.withLock { $0 = [model as? OpenAIModel, planner as? OpenAIModel].compactMap { $0 } }
+    var request = goal.joined(separator: " ")
+    var conversation = continues ? conversationFile.flatMap { Conversation(file: $0, notOlderThan: 60) } ?? Conversation() : Conversation()
+    // Where it works. The other desktop stays the one where it asks.
+    var own: OwnDesktop?, stage = desktop
+    let desktopProgram = environment["SKYFALL_DESKTOP_PROGRAM"]
+    if place == nil, desktopProgram != nil, !rules { place = (watched ?? planner).flatMap { Place.asked(for: request, planner: $0) } }
+    if conversation.move(asked: place, isUsuallyApart: environment["SKYFALL_OWN_DESKTOP"] == "on") == .own {
+        guard let desktopProgram else { fail("I have no desktop of my own here: SKYFALL_DESKTOP_PROGRAM is not set.") }
+        do { own = try OwnDesktop(program: desktopProgram) } catch { fail("My own desktop did not start, so nothing was done. \(error)") }
+    }
+    if let own {
+        log?.write("on my own desktop")
+        // Nobody asks through these from here on.
+        if bar != nil { tools.close(); reader.close() }
+        tools = try MCPClient(command: environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux", environment: own.environment)
+        reader = try ScreenReader(environment: own.environment)
+        stage = LinuxDesktop(
+            tools: tools, reader: reader, apps: DesktopEntries.installed(own.environment), keyboard: options.keyboard, isApart: true,
+            launch: { try own.open($0) }, launchWindow: { try own.open($0, newWindow: true) })
+        stage.bar = bar
+        Desktops.current = stage
+    }
+    bar?.send("desktop", [("own", .bool(own != nil))])
     let agent = Agent(
-        desktop: desktop, model: model, options: options,
+        desktop: stage, model: model, options: options,
         confirm: { step in
             // The word rules only name the step.
             let question = step.first?.isLowercase == true ? "May I \(step)?" : step
@@ -227,8 +254,6 @@ do {
         log: { say($0) }
     )
     let inbox = bar?.inbox ?? Inbox()
-    var request = goal.joined(separator: " ")
-    var conversation = continues ? conversationFile.flatMap { Conversation(file: $0, notOlderThan: 60) } ?? Conversation() : Conversation()
     func ask(_ question: String) -> String? {
         if let bar { return Optional(bar.ask(question, wantsText: true)).flatMap { $0.agreed ? $0.text : nil } }
         guard isatty(0) == 1 else { return nil }
@@ -262,6 +287,16 @@ do {
         let words = inbox.take()
         guard !words.isEmpty else { break }
         request = words.joined(separator: "\n")
+    }
+    if let own {
+        if case .stopped = outcome, own.windows() == nil {
+            outcome = .stopped("My own desktop has ended, and with it the windows there.")
+        }
+        own.closeIfEmpty()
+        if let left = own.windows(), !left.isEmpty {
+            let text = "Still open on my own desktop: \(left.joined(separator: ", "))"
+            if let bar { bar.send("note", [("text", .string(text))]) } else { say(text) }
+        }
     }
     func learnQuirks() {
         guard let memory, let planner = watched ?? planner else { return }

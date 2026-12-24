@@ -13,7 +13,13 @@ public protocol ToolServer: AnyObject, Sendable {
 }
 
 /// Processes to end when this one is stopped, read by the signal handler.
-nonisolated(unsafe) private var childrenToKill: (pid_t, pid_t) = (0, 0)
+/// Two for each desktop: the person's, and its own.
+private let mostChildren = 4
+nonisolated(unsafe) private let childrenToKill = {
+    let slots = UnsafeMutablePointer<pid_t>.allocate(capacity: mostChildren)
+    slots.initialize(repeating: 0, count: mostChildren)
+    return slots
+}()
 
 /// The last screenshot, which must not outlive a stop.
 nonisolated(unsafe) private var lastPicture: UnsafeMutablePointer<CChar>?
@@ -27,10 +33,11 @@ func removeWhenStopped(_ file: URL) {
 /// Ctrl+C and `skyfall-linux stop` end everything at once, also in the middle
 /// of a call. Only async-signal-safe functions may run here.
 public func installEmergencyStop() {
+    // Set up now: the handler must not be the first to touch it.
+    _ = childrenToKill
     for number in [SIGINT, SIGTERM, SIGHUP] {
         signal(number) { _ in
-            if childrenToKill.0 > 0 { kill(childrenToKill.0, SIGKILL) }
-            if childrenToKill.1 > 0 { kill(childrenToKill.1, SIGKILL) }
+            for slot in 0..<mostChildren where childrenToKill[slot] > 0 { kill(childrenToKill[slot], SIGKILL) }
             if let lastPicture { unlink(lastPicture) }
             let message = "\nStopped.\n"
             _ = message.withCString { write(2, $0, strlen($0)) }
@@ -48,18 +55,19 @@ final class LinePipe: @unchecked Sendable {
     private let timeout: Double
     private var buffer: [UInt8] = []
 
-    init(_ command: String, _ arguments: [String], timeout: Double) throws {
+    /// `environment` goes before that of this program.
+    init(_ command: String, _ arguments: [String], timeout: Double, environment: [String: String] = [:]) throws {
         (name, self.timeout) = (URL(fileURLWithPath: command).lastPathComponent, timeout)
         signal(SIGPIPE, SIG_IGN)
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [command] + arguments
         // The model server's address and key are none of its business.
-        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SKYFALL_") }
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }.filter { !$0.key.hasPrefix("SKYFALL_") }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
-        if childrenToKill.0 == 0 { childrenToKill.0 = process.processIdentifier } else { childrenToKill.1 = process.processIdentifier }
+        if let free = (0..<mostChildren).first(where: { childrenToKill[$0] == 0 }) { childrenToKill[free] = process.processIdentifier }
     }
 
     deinit { close() }
@@ -67,8 +75,7 @@ final class LinePipe: @unchecked Sendable {
     func close() {
         // Not waited for: its own children may outlive it.
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        if childrenToKill.0 == process.processIdentifier { childrenToKill.0 = 0 }
-        if childrenToKill.1 == process.processIdentifier { childrenToKill.1 = 0 }
+        for slot in 0..<mostChildren where childrenToKill[slot] == process.processIdentifier { childrenToKill[slot] = 0 }
     }
 
     func send(_ line: String) throws {
@@ -110,9 +117,9 @@ public final class MCPClient: ToolServer, @unchecked Sendable {
     private var failed = false
     private let timeout: Double
 
-    public init(command: String, arguments: [String] = ["mcp"], timeout: Double = 20) throws {
+    public init(command: String, arguments: [String] = ["mcp"], timeout: Double = 20, environment: [String: String] = [:]) throws {
         self.timeout = timeout
-        pipe = try LinePipe(command, arguments, timeout: timeout)
+        pipe = try LinePipe(command, arguments, timeout: timeout, environment: environment)
         _ = try request("initialize", [
             ("protocolVersion", .string("2025-06-18")), ("capabilities", .object([])),
             ("clientInfo", .object([("name", .string("skyfall")), ("version", .string("1"))])),
