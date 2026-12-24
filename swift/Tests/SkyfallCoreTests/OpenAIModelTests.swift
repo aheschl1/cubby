@@ -181,12 +181,16 @@ private func message(_ body: () throws -> Void) -> String {
             return path == "/v1/models" ? (200, [], #"{"data": [{"id": "qwen"}]}"#) : (200, [], #"{"choices": [{"message": {"content": "{}"}}]}"#)
         }
         let model = try OpenAIModel(endpoint: server.endpoint)
-        func isDone(_ user: String) -> Bool {
+        @Sendable func isDone(_ user: String) -> Bool {
             (try? model.complete(system: "s", past: [], user: user, schema: .object([]), maxTokens: 5)) != nil
         }
-        async let ahead = Task.detached { isDone("Ready?") }.value
+        // A thread of its own: these calls block, and two of them would hold up all of Swift's on a computer with two cores.
+        func onThread(_ user: String) async -> Bool {
+            await withCheckedContinuation { result in Thread { result.resume(returning: isDone(user)) }.start() }
+        }
+        async let ahead = onThread("Ready?")
         while server.requests.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
-        async let waiting = Task.detached { isDone("waiting") }.value
+        async let waiting = onThread("waiting")
         try await Task.sleep(for: .milliseconds(200))
         model.cancel()
         #expect(await [ahead, waiting] == [false, false])
