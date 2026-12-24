@@ -376,7 +376,7 @@ extension Agent {
                     while step.text.last?.isNewline == true { step.text.removeLast() }
                     let denied = isDeniedTypedText(step.text)
                     if denied || step.text.unicodeScalars.contains(where: { $0.value < 32 && $0 != "\n" || $0.value == 127 }) {
-                        try reject(denied ? "I don't run commands with sudo or that wipe things"
+                        try reject(denied ? "that command was not run, so there is no output of it. None with sudo, rm -rf or the like is. Do without; files of your own that are only temporary may stay"
                             : "a shell takes a tab or another control character for a key: write it another way, such as with printf", orStop: "I won't type that command.")
                         continue
                     }
@@ -602,14 +602,20 @@ extension Agent {
             first = "Click \(quoted(target))"
             more.append("Skyfall found it by looking at the screen.")
         case .type(let text, let field):
-            if step.kind == .type, field?.node?.isTerminal != true, let old = field?.node?.value, !old.isEmpty {
+            if (field ?? screen.focused)?.node?.isTerminal == true, let recipient = Commands.recipient(text) {
+                first = "Run a command that sends something to \(quoted(recipient))"
+                more = ["Command: \(quoted(text, 1500))"]
+            } else if (field ?? screen.focused)?.node?.isTerminal == true, let program = Commands.ends(text, since: began) {
+                first = "Run a command that ends \(program == "another program" ? "a program Skyfall may not have started" : quoted(program))"
+                more = ["Command: \(quoted(text, 1500))"]
+            } else if step.kind == .type, field?.node?.isTerminal != true, let old = field?.node?.value, !old.isEmpty {
                 first = "Replace the text"
                 more = ["Now: \(quoted(old))", "New: \(quoted(text, .max))"]
             } else {
                 first = field.map { "Type into \(quoted($0.label))" } ?? "Type"
                 more = ["Text: \(quoted(text, .max))"]
             }
-            if step.submit { first += " and press Enter" }
+            if step.submit, (field ?? screen.focused)?.node?.isTerminal != true { first += " and press Enter" }
         case .press(let combo):
             let keys = linuxKeys(combo)
             first = "Press \(combo.key.count == 1 ? String(keys.dropLast()) + keys.suffix(1).uppercased() : keys)"
@@ -750,8 +756,9 @@ extension Agent {
                 || words(element.label).first == "close" && element.node?.inPage != true
                 // A button without a name may do anything; a list only opens.
                 || element.node?.isNameless == true && element.role != "AXPopUpButton"
-        // With terminals allowed, working in one is not a question each time.
-        case .type(_, let into) where into?.node?.isTerminal == true: return false
+        // With terminals allowed, working in one is not a question each time. Sending something from there is, and ending what it didn't start.
+        case .type(let text, let into) where (into ?? screen.focused)?.node?.isTerminal == true:
+            return Commands.recipient(text) != nil || Commands.ends(text, since: began) != nil
         // Enter on the way does what Enter does.
         case .type(let text, .none):
             return (step.submit || text.contains(where: \.isNewline))

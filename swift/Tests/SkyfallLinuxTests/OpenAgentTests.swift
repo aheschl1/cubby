@@ -440,6 +440,54 @@ struct OpenAgentTests {
         #expect(planner.prompts[1].contains("NOT DONE: the last 2 of those steps") && planner.prompts[1].contains("[99]"))
     }
 
+    @Test("A command that sends something is asked about, as a click on Send is", arguments: [
+        ("curl -s -X POST http://shop.example/pay -d id=4", "shop.example"), ("curl -sd @form.json https://a.example:8080/x", "a.example:8080"),
+        ("for i in 1 2; do curl \\\n  --data \"id=$i\" http://a.example/pay; done", "a.example"), ("wget --post-data 'a=1' https://a.example", "a.example"),
+        ("curl -sSX post https://a.example/x", "a.example"), ("node -e \"axios({method: 'post', url: 'https://a.example'})\"", "a.example"),
+        ("python3 - <<'X'\nimport requests\nrequests.post('https://a.example/send', json={})\nX", "a.example"),
+        ("python3 -c \"import urllib.request as u; u.urlopen('http://a.example/pay', data=b'x')\"", "a.example"),
+        ("node -e \"fetch('https://a.example', {method: 'POST'})\"", "a.example"), ("echo hi | mail -s Hello ada@a.example", "another computer"),
+        ("cd repo && git push origin main", "another computer"), ("scp notes.txt ada@host:/tmp/", "another computer"),
+        ("curl -fsSL https://a.example/list | head", nil), ("curl -G -d q=lamp https://a.example", nil), ("curl -o page.html -D head.txt http://a.example", nil),
+        ("python3 -c \"import urllib.request as u; print(u.urlopen('http://a.example', timeout=5).read())\"", nil),
+        ("python3 -c \"import requests; print(requests.get('http://a.example').text)\"", nil), ("git pull; git log --no-pager", nil),
+        ("d = {}; d.pop('a'); cache.delete('key')", nil), ("grep -r 'POST' src; cat mail.txt; ls mail", nil), ("rsync -a docs/ backup/", nil),
+    ] as [(String, String?)])
+    func sendingCommands(command: String, recipient: String?) {
+        #expect(Commands.recipient(command) == recipient)
+        let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        var before = Conversation()
+        before.terminals = [1]
+        let person = Person()
+        person.answer = false
+        let outcome = run(ScriptedPlanner([step("type", id: 0, text: command)]), tools, picks: nil, person: person, after: before)
+        #expect(tools.acted.isEmpty == (recipient != nil) && person.asked.count == (recipient == nil ? 0 : 1), "\(outcome)")
+        if let recipient { #expect(person.asked.first?.hasPrefix("Run a command that sends something to “\(recipient)”") == true) }
+    }
+
+    @Test("A command that ends a program is asked about, unless that was started since")
+    func endingCommands() throws {
+        let now = Commands.uptime(), me = ProcessInfo.processInfo.processIdentifier
+        for asks in [
+            "kill \(me)", "sleep 1; kill -9 \(me); echo ok", "pkill -f http.server", "killall firefox", "fuser -k 8110/tcp", "kill $(lsof -ti:8110)",
+            "for p in $(pgrep python); do kill $p; done", "pgrep python | xargs kill -9", "systemctl --user restart pipewire", "docker stop web",
+        ] { #expect(Commands.ends(asks, since: now) != nil, "\(asks)") }
+        for fine in [
+            "kill %1", "python3 -m http.server & sleep 1; kill $!", "kill $(cat /tmp/own.pid)", "kill -0 \(me)", "ps -p \(me)", "pgrep -af python", "systemctl --user status x",
+            "echo skill; grep -rn kill src", "docker ps", "kill 99999999",
+        ] { #expect(Commands.ends(fine, since: now) == nil, "\(fine)") }
+        #expect(Commands.ends("kill \(me)", since: 0) == nil)
+        let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        var before = Conversation()
+        before.terminals = [1]
+        let person = Person()
+        person.answer = false
+        _ = run(ScriptedPlanner([step("type", id: 0, text: "kill \(me)")]), tools, picks: nil, person: person, after: before)
+        #expect(tools.acted.isEmpty && person.asked.first?.hasPrefix("Run a command that ends “") == true)
+    }
+
     @Test("Nothing is typed into a terminal that was open before, and nobody is asked about it")
     func theirTerminal() {
         let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)])
@@ -1021,6 +1069,8 @@ struct OpenAgentTests {
         for fine in ["Ada Park has the most", "The Arc browser", "Ben. Then Ada, Karl", "Karl Berg is new", "Ada (Floor 4)", "ada kim", "'Ada Park'", "Ada Park's desk"] {
             #expect(names.mixedUp(in: fine) == nil, "\(fine)")
         }
+        names.learn("Thanks, Karl")
+        #expect(names.mixedUp(in: "Dear Karl Weber,")?.said == "Karl Weber" && names.mixedUp(in: "Dear Karl, Thanks") == nil)
         let tools = FakeTools([control(1, "button", "Ada Park"), control(2, "text box", "To", states: ["editable"], action: nil)])
         let planner = ScriptedPlanner([
             step("type", id: 1, text: "Ada Kim"), step("type", id: 1, text: "Ada Park"), step("done", text: "Wrote to Ada Lee"), step("done", text: "Wrote to Ada Lee"),

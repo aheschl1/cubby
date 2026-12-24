@@ -85,6 +85,8 @@ public final class Agent {
     private var lastField: Element?
     /// What the last command looks like in the terminal.
     var typedCommand = ""
+    /// When it began: what runs since may be its own.
+    let began = Commands.uptime()
     /// The last look found no window with the focus.
     private var isBare = false
 

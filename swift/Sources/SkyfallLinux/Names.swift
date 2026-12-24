@@ -5,7 +5,7 @@ import Foundation
 struct Names {
     /// "Ada" -> "Lovelace", "Palmer": what followed it.
     private var after: [String: Set<String>] = [:]
-    private var lowercase: Set<Substring> = []
+    private var lowercase: Set<Substring> = [], uppercase: Set<Substring> = []
 
     /// Runs of words that follow each other with nothing but a space between.
     private static func pairs(_ text: String) -> [(first: String, second: String)] {
@@ -25,7 +25,9 @@ struct Names {
 
     mutating func learn(_ text: String) {
         for pair in Self.pairs(text) { after[pair.first, default: []].insert(pair.second) }
-        for word in text.split(whereSeparator: { !$0.isLetter }) where word.first?.isLowercase == true { lowercase.insert(word) }
+        for word in text.split(whereSeparator: { !$0.isLetter }) {
+            if word.first?.isLowercase == true { lowercase.insert(word) } else { uppercase.insert(word) }
+        }
     }
 
     mutating func learn(_ screen: Screen) {
@@ -40,6 +42,11 @@ struct Names {
     /// and what was seen.
     func mixedUp(in text: String) -> (said: String, seen: [String])? {
         for pair in Self.pairs(text) {
+            // Only the first half was ever seen, so the second is made up.
+            if after[pair.first] == nil, uppercase.contains(Substring(pair.first)), !lowercase.contains(Substring(pair.first.lowercased())),
+                !uppercase.contains(Substring(pair.second)), !lowercase.contains(Substring(pair.second.lowercased())) {
+                return ("\(pair.first) \(pair.second)", [pair.first])
+            }
             // "The" or "New" goes with anything.
             guard let known = after[pair.first], !known.contains(pair.second), known.count <= 5,
                 // "Dear Ada": the second is a first name itself.

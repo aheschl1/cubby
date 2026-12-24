@@ -110,7 +110,7 @@ enum PlannerPrompt {
             - A terminal is for what the goal needs a command for. "type" puts command lines into its text area and always \
             runs them, one after the other without a look in between, also after one that failed; a script goes in whole, as a \
             here-document. The output is in the text area on the next screen. What may ask you something, or decides what \
-            comes next, goes last. Never use sudo, and install nothing that the goal does not ask for. A script that changes a file of the person's keeps all else in it, its looks \
+            comes next, goes last. Nothing that opens a pager or an editor, such as git without --no-pager. Never use sudo, and install nothing that the goal does not ask for. End or restart only programs that you started, unless the goal asks for more. A script that changes a file of the person's keeps all else in it, its looks \
             too, and writes a new file first, which takes the place of the old one only once it is right.
             """ : "\n- Terminals are off limits.")
             + "\n\nInstalled apps: \(apps.joined(separator: ", "))"
