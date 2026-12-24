@@ -29,7 +29,7 @@ curl -fsSL https://github.com/aheschl1/computa/releases/latest/download/computa.
 ./computa/install.sh
 ```
 
-Log out and in again to finish.
+Log out and in again to finish. You need an openai compatible server, which you should self-host for privacy reasons (or not)
 
 Update: `computa update`. [All releases](https://github.com/aheschl1/computa/releases).
 
