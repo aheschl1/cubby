@@ -1,15 +1,19 @@
 <p align="center"><img src="linux/package/computa.svg" width="88" alt=""></p>
 <h1 align="center">Computa</h1>
 <p align="center"><b>Ubuntu desktop computer use.</b></p>
-<p align="center"><img src="docs/demo/hotel.gif" width="800" alt="Computa compares four hotels in Firefox, fills in the booking form, asks before it confirms, and books"></p>
+<p align="center"><img src="docs/demo/amazon.gif" width="800" alt="Computa reads a parts list in LibreOffice and puts all five parts in an Amazon cart"></p>
+<p align="center">"add every part in this sheet to my amazon.ca cart, then show me the cart. do not check out"<br><sub>3x speed, 1 min 50 s</sub></p>
 
-| <img src="docs/demo/background.gif" width="800" alt="Computa writes the minutes on its own workspace while the person types a letter, then they switch over to see the document"> |
-|:--:|
-| "in the background, turn Documents/meeting-notes.txt into tidy minutes with a table of who does what by when, and open them in Writer" · 32.6 s |
-| <img src="docs/demo/tidy.gif" width="800" alt="Computa reads eleven files, sorts them into five folders, renames the PDFs and opens the folder of invoices"> |
-| "sort my Downloads into folders by what the files are, name the pdfs by date and sender, and show me the invoices" · 34.2 s |
+<p align="center"><img src="docs/demo/office.gif" width="800" alt="Computa turns a table on Wikipedia into a LibreOffice spreadsheet with formulas and a chart"></p>
+<p align="center">"make a libreoffice spreadsheet of the 10 largest cities in canada from this page, with 2016 and 2021 population, growth in percent as a formula, and a bar chart. save it in Documents and show it to me"<br><sub>Real time, 45 s</sub></p>
 
-<p align="center"><sub>Real time, using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
+<p align="center"><img src="docs/demo/booking.gif" width="800" alt="Computa searches Booking.com for a hotel in Calgary, compares ten, and opens the best match"></p>
+<p align="center">"find the best rated hotel in downtown calgary with breakfast included, under 250 dollars a night, for 2 adults from 12 to 14 february 2027, and open its page. do not book"<br><sub>4x speed, 2 min 35 s</sub></p>
+
+<p align="center"><img src="docs/demo/tidy.gif" width="800" alt="Computa reads eleven files, sorts them into five folders, renames the PDFs and opens the folder of invoices"></p>
+<p align="center">"sort my Downloads into folders by what the files are, name the pdfs by date and sender, and show me the invoices"<br><sub>Real time, 34 s</sub></p>
+
+<p align="center"><sub>Using Muse Glimmer 1.5 30B on an RTX 3090.</sub></p>
 
 - **Reads the screen as text**, through accessibility. Screenshots only when needed.
 - **Many steps per reply.**
