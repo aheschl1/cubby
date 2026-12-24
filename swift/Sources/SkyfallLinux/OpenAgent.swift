@@ -159,6 +159,16 @@ extension Agent {
             var prompts: [Int: Character] = [:]
             /// What the commands so far may be about to change.
             var copies: [Before] = []
+            /// The terminal before a command that still ran at the last look.
+            var running: Screen?
+            /// What the command has to tell when it is through; nil when it isn't.
+            func commandNews(since before: Screen) -> String? {
+                let prompt = prompts[before.windowId] ?? LinuxDesktop.prompt(before)
+                prompts[before.windowId] = prompt
+                guard screen.windowId == before.windowId, prompt == nil || LinuxDesktop.prompt(screen) == prompt else { return nil }
+                defer { copies = [] }
+                return copies.map { $0.news() }.joined()
+            }
             names.learn(goal)
             for turn in past { names.learn(turn.user) }
             /// What to tell the planner about a name it seems to have made up.
@@ -331,7 +341,13 @@ extension Agent {
                         screen = try look()
                         if try screen.state != before.state || desktop.windowTitles() != windows { break }
                     }
-                    history.append(screen.state == before.state ? "waited, nothing changed" : "waited")
+                    var outcome = screen.state == before.state ? "waited, nothing changed" : "waited"
+                    if let since = running, let news = commandNews(since: since) {
+                        running = nil
+                        outcome += " -> the command is through\(news)"
+                        do { screen = try desktop.readBack(screen, to: typedCommand, after: since) } catch let stop as HardStop { throw stop } catch {}
+                    }
+                    history.append(outcome)
                     memory?.note(nil, step, on: before, screen.state == before.state ? .nothing : .worked)
                     continue
                 default: break
@@ -527,24 +543,15 @@ extension Agent {
                     }
                     continue
                 }
-                let isKeys = switch current {
-                case .press(let combo): !["return", "space"].contains(combo.key)
-                case .type: !step.submit && !shell
-                default: false
-                }
-                screen = try settled(after: now, mayLeave: true, patience: isKeys ? Self.keyPatience : 2.5)
+                screen = try settled(after: now, mayLeave: true)
                 if shell, step.kind == .type, screen.windowId == now.windowId {
-                    do { screen = try desktop.readBack(screen, to: step.text, after: now) } catch let stop as HardStop { throw stop } catch {}
+                    do { screen = try desktop.readBack(screen, to: typedCommand, after: now) } catch let stop as HardStop { throw stop } catch {}
                 }
                 var outcome = "\(steps). \(done)"
                 if shell, step.kind == .type, screen.windowId == now.windowId {
-                    let prompt = prompts[now.windowId] ?? LinuxDesktop.prompt(now)
-                    prompts[now.windowId] = prompt
-                    let isThrough = prompt == nil || LinuxDesktop.prompt(screen) == prompt
-                    if isThrough {
-                        outcome += copies.map { $0.news() }.joined()
-                        copies = []
-                    } else {
+                    let news = commandNews(since: now)
+                    running = news == nil ? now : nil
+                    if let news { outcome += news } else {
                         outcome += " -> no new prompt yet: it still runs, or waits for an answer, and gets whatever you type next. A program with a window of its own needs & at the end"
                     }
                 }
@@ -790,7 +797,7 @@ extension Agent {
         case .click(let element, _, _) where kind == .rightClick: try desktop.point(at: element, on: screen, button: "right")
         case .click(let element, _, _): try desktop.click(element, on: screen)
         case .type(let text, .some(let element)) where element.node?.isTerminal == true:
-            try desktop.typeCommand(text, on: screen, allowKeyboard: options.keyboard)
+            typedCommand = try desktop.typeCommand(text, on: screen, allowKeyboard: options.keyboard)
         case .type(let text, .some(let element)): try desktop.type(text, into: element, on: screen, how: kind == .add ? .add : .replace)
         case .type(let text, .none):
             guard screen.focused?.node?.isSecure != true else { throw HardStop("Type passwords yourself.") }

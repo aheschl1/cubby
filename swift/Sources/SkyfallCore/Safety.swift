@@ -148,6 +148,8 @@ public func isUnaskedChange(task: String, element: Element) -> Bool {
     let label = words(element.label)
     // Longer labels are titles of rows and cards, not what a button does.
     guard let first = label.first, label.count <= 6 else { return false }
+    // Alone it is one of several choices, such as a style or a size. Making something the default takes more words.
+    if label == ["default"] { return false }
     let said = Set(words(task))
     // The macOS dialog for the default browser: Use "Safari" / Keep "Chrome".
     if first == "use", label.count > 1, !said.contains("use"), !said.contains("default"),

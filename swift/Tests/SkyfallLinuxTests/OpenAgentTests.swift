@@ -400,7 +400,8 @@ struct OpenAgentTests {
     func scrollsBack(count: Int) throws {
         // 20 rows, with something of an earlier command at the top.
         let full = ["$ old", "x", "$ show"] + (0..<count).map { "line \($0 / 2)" } + ["$"]
-        for prompt in ["$", "-- more --"] {
+        // What was cleared away belongs to other commands.
+        for (prompt, command) in [("$", "show"), ("-- more --", "show"), ("$", "clear; show")] {
             var top = full.count - 20
             let text = full.dropLast() + [prompt]
             func shell(_ lines: some Sequence<String>) -> [JSONValue] {
@@ -419,11 +420,11 @@ struct OpenAgentTests {
                 }
                 tools.tree = shell(text[top..<(top + 20)])
             }
-            let planner = ScriptedPlanner([step("type", id: 0, text: "show")])
+            let planner = ScriptedPlanner([step("type", id: 0, text: command)])
             _ = run(planner, tools, picks: nil, after: before)
             let shown = planner.prompts[1]
             #expect(top == full.count - 20)
-            if prompt != "$" { #expect(shown.contains("only the last 20 lines") && tools.acted.count == 2) } else if count == 300 {
+            if prompt != "$" || command != "show" { #expect(shown.contains("only the last 20 lines") && tools.acted.count == 2) } else if count == 300 {
                 #expect(shown.contains("only the last 100 lines") && shown.contains(text.suffix(100).joined(separator: "\n")))
             } else {
                 #expect(shown.contains("\"" + full.dropFirst(2).joined(separator: "\n") + "\"") && !shown.contains("only the last"))
@@ -785,6 +786,41 @@ struct OpenAgentTests {
         before.terminals = [1]
         _ = run(planner, tools, picks: nil, after: before)
         #expect(tools.acted.contains("press_key") && planner.prompts.last?.contains("no new prompt yet") == runs)
+    }
+
+    @Test("After waiting for a command the planner hears that it is through")
+    func waitsForCommand() {
+        func terminal(_ text: String) -> [JSONValue] {
+            guard case .object(let fields) = control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil) else { return [] }
+            return [.object(fields + [("text", .object([("content", .string(text))]))])]
+        }
+        let tools = FakeTools(terminal("tester@vm:~$ ")), planner = ScriptedPlanner([step("type", id: 0, text: "make"), step("wait")])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        tools.onAct = { tools, tool in if tool == "press_key" { tools.tree = terminal("tester@vm:~$ make\nworking") } }
+        planner.onPlan = { if $0 == 2 { tools.onRead = { tools, _ in tools.tree = terminal("tester@vm:~$ make\nworking\nready\ntester@vm:~$ ") } } }
+        var before = Conversation()
+        before.terminals = [1]
+        _ = run(planner, tools, picks: nil, after: before)
+        #expect(planner.prompts[1].contains("no new prompt yet") && planner.prompts[2].contains("waited -> the command is through"))
+    }
+
+    @Test("A long command goes to the shell in a file, but only when the shell waits for one", arguments: [
+        ("tester@vm:~$ ", String(repeating: "echo word\n", count: 40), true), ("tester@vm:~$ ", "echo £5", true),
+        ("tester@vm:~$ ", "ls", false), (">>> ", String(repeating: "print(1)\n", count: 40), false),
+    ])
+    func longCommands(line: String, command: String, isFile: Bool) throws {
+        guard case .object(let fields) = control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil) else { return }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("skyfall-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tools = FakeTools([.object(fields + [("text", .object([("content", .string(line))]))])])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        let desktop = LinuxDesktop(tools: tools, reader: tools, apps: [], keyboard: true, launch: { _ in })
+        desktop.scriptFolder = folder
+        let typed = try desktop.typeCommand(command, on: desktop.read(), allowKeyboard: true)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        #expect(files.count == (isFile ? 1 : 0) && typed == (files.first.map { ". \($0.path)" } ?? command))
+        if let file = files.first { #expect(try String(contentsOf: file, encoding: .utf8) == command + "\n") }
+        try FileManager.default.removeItem(at: folder)
     }
 
     @Test("A window that does not answer is waited for, but not forever", arguments: [true, false])

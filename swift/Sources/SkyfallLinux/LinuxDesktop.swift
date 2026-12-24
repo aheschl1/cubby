@@ -80,6 +80,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     let isApart: Bool
     /// What was there while the person still wrote the request. Kept here, so that it can never pass for another desktop.
     var early: (screen: Screen, at: Date)?
+    /// For long commands. It is empty again after the next login.
+    var scriptFolder = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"].map { URL(fileURLWithPath: $0) }
     private let launch: @Sendable (AppRef) throws -> Void
     private let launchWindow: @Sendable (AppRef) throws -> Void
     /// The window of the terminal this program was started in.
@@ -321,10 +323,24 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         try typeAtFocus(text.replacingOccurrences(of: "\t", with: "    "), on: screen, allowKeyboard: true, lineBreak: isLine ? "Enter" : "Shift+Enter")
     }
 
+    /// Longer commands than this are not typed key by key, which takes some 14 ms each.
+    static let maxTypedCommand = 300
+    private var scripts = 0
+
     /// Command lines, each with Enter, in the terminal that has the focus.
-    func typeCommand(_ line: String, on screen: Screen, allowKeyboard: Bool) throws {
+    /// Long ones, and those with signs that the keyboard may not have, go into
+    /// a file that the shell there reads. Returns what was typed.
+    func typeCommand(_ lines: String, on screen: Screen, allowKeyboard: Bool) throws -> String {
         guard screen.focused?.node?.isTerminal == true else { throw SkyfallError("The terminal does not have the focus. Click into it first.") }
-        try typeAtFocus(line + "\n", on: screen, allowKeyboard: allowKeyboard)
+        var typed = lines
+        // Only a shell that waits for a command would read it.
+        if lines.count > Self.maxTypedCommand || !lines.utf8.allSatisfy({ $0 < 128 }), let scriptFolder, Self.prompt(screen).map("$#%".contains) == true {
+            scripts += 1
+            let file = scriptFolder.appendingPathComponent("skyfall-\(ProcessInfo.processInfo.processIdentifier)-\(scripts).sh")
+            if FileManager.default.createFile(atPath: file.path, contents: Data((lines + "\n").utf8), attributes: [.posixPermissions: 0o600]) { typed = ". \(file.path)" }
+        }
+        try typeAtFocus(typed + "\n", on: screen, allowKeyboard: allowKeyboard)
+        return typed
     }
 
     /// The end of the line that a terminal waits for a command with; nil when
@@ -346,7 +362,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
         let start = (command.split(separator: "\n").last ?? "").prefix(20)
         func isStart(_ line: String) -> Bool { line.contains(start) }
         // Without a new prompt it may still run, and would get the keys.
-        guard !start.isEmpty, var all = lines(screen), all.count >= 15, let mark = lines(before)?.last?.last, !mark.isLetter, !mark.isNumber,
+        // One that clears the terminal takes its own line away, and above it is what was there before.
+        guard !start.isEmpty, Set(words(command)).isDisjoint(with: ["clear", "reset"]), var all = lines(screen), all.count >= 15, let mark = lines(before)?.last?.last, !mark.isLetter, !mark.isNumber,
             all.last?.last == mark, !all.contains(where: isStart), let index = screen.elements.firstIndex(where: { $0.node?.ref == screen.focused?.node?.ref })
         else { return screen }
         let rows = all.count

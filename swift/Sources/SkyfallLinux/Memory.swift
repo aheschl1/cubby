@@ -168,7 +168,8 @@ public final class Memory {
     func hear(_ text: String) -> [String] {
         said.append(text)
         guard Self.isLasting(text) else { return [] }
-        return ["What the person wants remembered or forgotten is seen to after this request. Take no step for it, and don't say that it is done."]
+        return ["What the person wants remembered or forgotten is seen to without you. Take no step for it, keep no note of it, and don't say that it is done. "
+            + "When there is nothing else to do, the first step is \"done\", with \"All right.\" as its text."]
     }
 
     /// Whether these words may be about more than this one request.

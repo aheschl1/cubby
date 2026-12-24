@@ -83,6 +83,8 @@ public final class Agent {
     let log: (String) -> Void
     private var done: [String] = []
     private var lastField: Element?
+    /// What the last command looks like in the terminal.
+    var typedCommand = ""
     /// The last look found no window with the focus.
     private var isBare = false
 
@@ -314,15 +316,14 @@ public final class Agent {
     /// How long "loading" counts when nothing on the screen changes any more.
     static let loadingLimit = 1.5
 
-    /// How long it waits for keys to show an effect. Most that show none by then never do, such as copying, and
-    /// before the next step the open planner's loop looks whether something came after all.
-    static let keyPatience = 1.2
+    /// How long it waits for something to show an effect. For keys, too: 1.2 s made the model believe that they had none.
+    static let patience = 2.5
 
     /// The screen once it holds still. Only opening an app may change which
     /// app is in front.
-    func settled(after before: Screen?, mayLeave: Bool, patience: Double = 2.5, isStart: Bool = false) throws -> Screen {
+    func settled(after before: Screen?, mayLeave: Bool, isStart: Bool = false) throws -> Screen {
         let deadline = Date().addingTimeInterval(options.settleLimit)
-        let patience = Date().addingTimeInterval(min(patience, options.settleLimit))
+        let patience = Date().addingTimeInterval(min(Self.patience, options.settleLimit))
         // Many a page says it is loading for as long as it is open.
         let loading = Date().addingTimeInterval(min(Self.loadingLimit, options.settleLimit))
         // What was there before the first step stands still already: look at once, and again to be sure.

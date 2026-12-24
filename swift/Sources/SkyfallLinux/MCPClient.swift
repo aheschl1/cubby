@@ -135,7 +135,8 @@ public final class MCPClient: ToolServer, @unchecked Sendable {
         }
         let text = result.get("content")?.arrayValue?.last?.get("text")?.stringValue ?? ""
         guard result.get("isError")?.boolValue != true else {
-            throw SkyfallError("\(tool): \(text.prefix(300))")
+            // The rest of a reply in JSON is not for people.
+            throw SkyfallError("\(tool): \((JSON.parseOptional(text)?.get("message")?.stringValue ?? text).prefix(300))")
         }
         guard let value = JSON.parseOptional(text) else { throw SkyfallError("\(tool): the reply is not JSON") }
         return value
