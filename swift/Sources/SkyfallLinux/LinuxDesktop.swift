@@ -58,6 +58,9 @@ struct HardStop: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+/// No window has the focus, unlike one that can't be read.
+struct NoWindow: Error, CustomStringConvertible { let description = "No window is in front." }
+
 /// A window as computer-use-linux lists it.
 private extension JSONValue {
     var windowId: Int? { self.get("window_id")?.intValue }
@@ -75,6 +78,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private let keyboard: Bool
     /// A desktop of its own, where the person is not.
     let isApart: Bool
+    /// What was there while the person still wrote the request. Kept here, so that it can never pass for another desktop.
+    var early: (screen: Screen, at: Date)?
     private let launch: @Sendable (AppRef) throws -> Void
     private let launchWindow: @Sendable (AppRef) throws -> Void
     /// The window of the terminal this program was started in.
@@ -183,7 +188,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private func frontWindow() throws -> JSONValue {
         guard let window = try tools.call("focused_window", []).get("focused_window"),
             window.windowId != nil, window.windowPid != nil
-        else { throw SkyfallError("No window is in front.") }
+        else { throw NoWindow() }
         return window
     }
 
@@ -231,6 +236,10 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     }
 
     // MARK: Acting
+
+    /// The first click or scroll with the pointer needs a device, which takes seconds to make. An older helper doesn't
+    /// know this and makes it then.
+    func preparePointer() { _ = try? tools.call("prepare_pointer", []) }
 
     /// Tool answers with `ok: false` did nothing, or cannot say.
     private func act(_ tool: String, _ arguments: [(String, JSONValue)]) throws {
@@ -363,7 +372,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
             all = above + all
             if isLast { break }
         }
-        _ = try scroll("Shift+End")
+        // Nobody looks before the planner is through with this.
+        try act("press_key", [("key", .string("Shift+End"))] + screen.window)
         if let first = all.lastIndex(where: isStart) {
             all.removeFirst(first)
             screen.elements[index].node?.isWhole = true
@@ -534,7 +544,7 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
                 again = true
                 try launch(app)
             }
-            Thread.sleep(forTimeInterval: 0.3)
+            Thread.sleep(forTimeInterval: 0.1)
         }
         throw SkyfallError("\(app.name) did not come to the front.")
     }

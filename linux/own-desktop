@@ -6,6 +6,7 @@
 #   own-desktop open FILE [new] start an app by its .desktop file, or open another window of it
 #   own-desktop windows         the titles of its windows, one to a line; fails when it does not run
 #   own-desktop watch           show it in a window
+# SKYFALL_DESKTOP_SIZE=1440x900 is its size when it starts.
 # What is the person's stays apart: their session bus, runtime folder, pointer, keyboard, clipboard and windows, and what
 # their apps keep, since many apps pass a request on to where they run already. Shared are the home folder and the settings.
 set -eu
@@ -85,7 +86,7 @@ prepare() {
   printf '[portal]\nDBusName=%s.desktop.%s\nInterfaces=%s.RemoteDesktop;%s.ScreenCast\n' $P $ours $P $P > "$R/portals/$ours.portal"
   printf '[preferred]\ndefault=gtk\n%s.FileChooser=gnome\n%s.RemoteDesktop=%s\n%s.ScreenCast=%s\n' $P $P $ours $P $ours > "$R/portals/portals.conf"
 
-  # The person's settings show through, and what is set here stays here. No "-" in the name: it becomes part of a D-Bus path.
+  # The person's settings show through, and what is set here stays here. Nothing here brings a minimised window back. No "-" in the name: it becomes part of a D-Bus path.
   printf 'user-db:skyfall_desktop\nuser-db:user\n' > "$R/profile"
   env "${theirX[@]}" "${inside[@]}" dbus-run-session --config-file="$R/bus.conf" -- dconf load / 2>/dev/null <<-C
 	[org/gnome/shell]
@@ -102,9 +103,11 @@ prepare() {
 	lock-enabled=false
 	[org/gnome/system/wsdd]
 	display-mode='disabled'
+	[org/gnome/desktop/wm/preferences]
+	button-layout='appmenu:maximize,close'
 	[org/gnome/desktop/background]
 	picture-options='none'
-	primary-color='#2c3e50'
+	primary-color='#3a3554'
 	C
 }
 
@@ -146,9 +149,9 @@ start() {
     systemd-run --user --quiet --collect --unit=$UNIT --description="Skyfall's own desktop" --service-type=notify -p NotifyAccess=all \
       -p TimeoutStartSec=30 -p TimeoutStopSec=5 -p PartOf=graphical-session.target -p ExecStop="-$(readlink -f "$0") goodbye" \
       -p ExecStopPost="$(readlink -f "$0") sweep" \
-      -- /usr/bin/env "${theirX[@]}" "${inside[@]}" dbus-run-session --config-file="$R/bus.conf" -- "$(readlink -f "$0")" run
+      -- /usr/bin/env "${theirX[@]}" "${inside[@]}" SKYFALL_DESKTOP_SIZE="${SKYFALL_DESKTOP_SIZE:-1440x900}" dbus-run-session --config-file="$R/bus.conf" -- "$(readlink -f "$0")" run
     for _ in $(seq 200); do ask Windows >/dev/null 2>&1 && break; sleep .05; done
-    ask Windows >/dev/null 2>&1 || { echo "It did not start: journalctl --user -u $UNIT" >&2; systemctl --user stop $UNIT; exit 1; }
+    ask Windows >/dev/null 2>&1 || { echo "What went wrong: journalctl --user -u $UNIT" >&2; systemctl --user stop $UNIT; exit 1; }
   fi
   # Last, so that who reads this knows that there is a desktop, and not half of one.
   printf '%s\n' "${inside[@]}"; ask Display | sed "s/^('\(.*\)', '\(.*\)')$/DISPLAY=\1\nXAUTHORITY=\2/"
@@ -161,7 +164,7 @@ run() {
   gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress >/dev/null
   ln -s "${SOCKETS[0]}" "$R/$W"
   # The sound and screen server is for its picture alone: apps here stay silent.
-  PIPEWIRE_REMOTE="$theirs/pipewire-0" exec gnome-shell --headless --mode=user --virtual-monitor "${SKYFALL_DESKTOP_SIZE:-1440x900}" --wayland-display="${SOCKETS[0]}"
+  PIPEWIRE_REMOTE="$theirs/pipewire-0" exec gnome-shell --headless --mode=user --virtual-monitor "$SKYFALL_DESKTOP_SIZE" --wayland-display="${SOCKETS[0]}"
 }
 
 # After it ended, however it did: also what had left the unit, such as the shells of a terminal. Never by a name, which
@@ -192,6 +195,6 @@ close)
   systemctl --user stop $UNIT;;
 open) ask Open "$2" "$([ "${3:-}" = new ] && echo true || echo false)" >/dev/null;;
 windows) unquoted "$(ask Windows 2>/dev/null)" | grep . || ask Windows >/dev/null 2>&1;;
-watch) exec /usr/bin/python3 -I "$here/watch.py" "$BUS";;
-*) sed -n '2,8s/^# //p' "$0"; exit 1;;
+watch) exec /usr/bin/python3 -I "$here/watch.py" "$BUS" "${2:-}";;
+*) sed -n '2,9s/^# //p' "$0"; exit 1;;
 esac

@@ -47,6 +47,7 @@ const DESKTOP = `<node><interface name="org.skyfall.Desktop">
   <method name="Display"><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
   <method name="Open"><arg type="s" direction="in"/><arg type="b" direction="in"/></method>
   <method name="Close"><arg type="s" direction="out"/></method>
+  <method name="Overview"><arg type="b" direction="in"/></method>
 </interface></node>`;
 // Without a login session there is no lock, and nothing else to say so.
 const SCREEN_SAVER = `<node><interface name="org.gnome.ScreenSaver">
@@ -252,6 +253,14 @@ class Desktop {
             throw new Error('it opens no second window');
     }
 
+    // All windows side by side, for a person who looks for one.
+    Overview(isShown) {
+        if (isShown)
+            Main.overview.toggle();
+        else
+            Main.overview.hide();
+    }
+
     // As with a click on each cross: an app with something unsaved asks, and
     // its window stays. Returns what is left after three seconds at most.
     CloseAsync(_params, invocation) {
@@ -327,7 +336,7 @@ class ServiceManager {
             if (isAsking || isUsed === !!cookie)
                 return GLib.SOURCE_CONTINUE;
             if (isUsed) {
-                session('Inhibit', new GLib.Variant('(susu)', ['Skyfall', 0, 'Windows are open on its own desktop', 1]), reply => {
+                session('Inhibit', new GLib.Variant('(susu)', ['Skyfall', 0, 'Windows are open on its workspace', 1]), reply => {
                     cookie = reply.deepUnpack()[0];
                 });
             } else {
@@ -353,6 +362,9 @@ export default class SkyfallDesktopExtension extends Extension {
         // It starts in the overview, where windows are only pictures.
         if (Main.layoutManager._startingUp)
             Main.sessionMode.hasOverview = false;
+        // The person sees this under a panel and a clock of their own.
+        Main.layoutManager._untrackActor(Main.layoutManager.panelBox);
+        Main.layoutManager.panelBox.hide();
         // The shell has it as a path, which the wrappers of snaps can't read.
         GLib.setenv('WAYLAND_DISPLAY', GLib.path_get_basename(GLib.getenv('WAYLAND_DISPLAY')), true);
         this._portal = new Portal();

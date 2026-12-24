@@ -37,6 +37,7 @@ const SKYFALL = `${GLib.get_home_dir()}/.local/bin/skyfall`;
 const KEYS = [
     {key: 'SKYFALL_BAR_KEYS', otherwise: 'ctrl+alt+space', name: 'Open', act: bar => bar.toggle()},
     {key: 'SKYFALL_LISTEN_KEYS', otherwise: 'alt+shift+s', name: 'Speak', act: bar => bar.listen()},
+    {key: 'SKYFALL_SHOW_KEYS', otherwise: 'ctrl+alt+w', name: 'Show its workspace', act: bar => bar.toggleWorkspace()},
 ];
 
 const Indicator = GObject.registerClass(
@@ -130,7 +131,8 @@ export default class SkyfallExtension extends Extension {
                 : keys ? `${shownKeys(keys)} is used by something else` : `I don't know the keys “${wanted}”`;
             return {...it, action, shown: action ? shownKeys(keys) : null};
         });
-        this._bar.speakKeys = this._keys.find(it => it.key === 'SKYFALL_LISTEN_KEYS').shown;
+        const shown = key => this._keys.find(it => it.key === key).shown;
+        [this._bar.speakKeys, this._bar.showKeys] = [shown('SKYFALL_LISTEN_KEYS'), shown('SKYFALL_SHOW_KEYS')];
     }
 
     _freeKeys() {
@@ -159,7 +161,7 @@ export default class SkyfallExtension extends Extension {
         });
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         const switches = [['May use the terminal', 'SKYFALL_TERMINAL', 'on'],
-            ['Works on its own desktop', 'SKYFALL_OWN_DESKTOP', 'off'], ['Careful mode (much slower)', 'SKYFALL_CAREFUL', 'off']]
+            ['Works on its own workspace', 'SKYFALL_OWN_DESKTOP', 'off'], ['Careful mode (much slower)', 'SKYFALL_CAREFUL', 'off']]
             .map(([name, key, otherwise]) => {
                 const item = new PopupMenu.PopupSwitchMenuItem(name, false);
                 item.connect('toggled', (_item, on) => {
@@ -170,9 +172,7 @@ export default class SkyfallExtension extends Extension {
                 menu.addMenuItem(item);
                 return () => item.setToggleState(Settings.get(key, otherwise) === 'on');
             });
-        const {desktop} = this._bar;
-        const watch = menu.addAction('Show its own desktop', () => desktop.watch());
-        const close = menu.addAction('Close its own desktop', () => this._bar.show('Close your own desktop', desktop.closeCommand));
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Open the logs', () => {
             const logs = Settings.FILE.get_parent().get_child('logs');
             GLib.mkdir_with_parents(logs.get_path(), 0o700);
@@ -184,11 +184,14 @@ export default class SkyfallExtension extends Extension {
         menu.connect('open-state-changed', (_menu, open) => {
             if (!open)
                 return;
+            // What it got ready with may be changed here.
+            this._bar.unprepare();
             switches.forEach(update => update());
             memory.visible = Settings.MEMORY.query_exists(null);
             stop.visible = this._bar.isWorking;
-            watch.visible = desktop.isRunning;
-            close.visible = desktop.isRunning && !this._bar.isWorking;
+            const {isRunning, isInView} = this._bar.desktop, show = this._items.SKYFALL_SHOW_KEYS;
+            show.visible = isRunning;
+            show.label.text = isInView ? 'Back to your workspace' : 'Show its workspace';
             fresh.visible = check.visible = !this._bar.isWorking;
         });
     }

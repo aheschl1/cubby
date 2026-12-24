@@ -36,6 +36,7 @@ const TITLES = {
     idle: 'Skyfall', listening: 'Listening', thinking: 'Thinking', working: 'Working', held: 'Waiting while you type',
     done: 'Finished', stopped: 'Stopped', failed: 'That did not work',
 };
+const TAKEN = 'Waiting: you took over';
 // They only fill the field.
 const EXAMPLES = ['Work out 12 times 34 in the calculator', 'Find my newest download and open it',
     'Switch to the dark style in Settings'];
@@ -72,17 +73,32 @@ export class Bar {
         // 'asked' once it was told to wait for the person, 'held' once it does.
         this._hold = null;
         this._phase = 'thinking';
-        this._result = this._last = null;
+        this._result = this._last = this._early = null;
         this._peekId = 0;
         this._isShut = this._speaks = false;
         // The actors of the items, and where the steps of now go.
         this._rows = new Map();
         this._group = null;
         // As the settings say; null when something else has the keys.
-        this.speakKeys = null;
-        // While the person uses it, Skyfall waits.
-        this.desktop = new OwnDesktop(() => this._goOn());
+        this.speakKeys = this.showKeys = null;
+        // The first line, unless something else goes before it.
+        this._line = '';
+        // Whether it works, or worked last, on its own workspace.
+        this._isApart = false;
+        this._showButtons = [];
         this._build();
+        // While the person uses it, Skyfall waits.
+        this._wasWaiting = false;
+        this.desktop = new OwnDesktop(() => {
+            if (this._run && !this._hold && this._isWaiting !== this._wasWaiting)
+                this._goOn();
+            else
+                this._update();
+        }, problem => {
+            this.open();
+            this._tell(problem);
+        });
+        this._place();
         this._monitorsId = Main.layoutManager.connect('monitors-changed', () => this._place());
         // The panel above it grows with Large Text.
         this._areasId = global.display.connect('workareas-changed', () => this._place());
@@ -110,8 +126,8 @@ export class Bar {
         this._newButton = this._small('list-add-symbolic', 'New', () => this.forget(), true);
         this._newButton.accessible_name = 'New conversation';
         top.add_child(this._newButton);
-        this._watchButton = this._small('view-reveal-symbolic', 'Show its own desktop', () => this.desktop.watch());
-        top.add_child(this._watchButton);
+        // Where the one in the line is, for a mouse on its way there.
+        top.add_child(this._showButton());
         top.add_child(this._small('open-menu-symbolic', 'Menu and settings', () => this._openMenu()));
         this._closeButton = this._small('window-close-symbolic', 'Close', () => this.close());
         top.add_child(this._closeButton);
@@ -214,7 +230,8 @@ export class Bar {
             // Not when the mouse only passes over it.
             this._peekId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PEEK_MS, () => {
                 this._peekId = 0;
-                if (this._pill.visible && this._pill.hover)
+                // Who points at a button wants to press it.
+                if (this._pill.visible && this._pill.hover && !this._pill.get_children().some(it => it !== this._pillSay && it.hover))
                     this._peek();
                 return GLib.SOURCE_REMOVE;
             });
@@ -231,6 +248,7 @@ export class Bar {
         this._pill.add_child(this._pillSay);
         this._pillMeta = new St.Label({style_class: 'skyfall-meta', y_align: Clutter.ActorAlign.CENTER});
         this._pill.add_child(this._pillMeta);
+        this._pill.add_child(this._showButton());
         this._pillStop = this._small('media-playback-stop-symbolic', 'Stop', () => this.stop(), true);
         this._pill.add_child(this._pillStop);
         this._pillClose = this._small('window-close-symbolic', 'Close', () => this.close());
@@ -244,6 +262,47 @@ export class Bar {
         // Tab reaches the buttons.
         global.focus_manager.add_group(this._panel);
         items.forEach(item => this._draw(item));
+    }
+
+    // To its own workspace and back, or out of the person's hands again.
+    _showButton() {
+        const button = this._small('view-reveal-symbolic', 'Show', () => {
+            if (this._isGivingBack)
+                this.desktop.giveBack();
+            else
+                this.desktop.toggle();
+        }, true);
+        this._showButtons.push(button);
+        return button;
+    }
+
+    get _isWaiting() { return this._run !== null && this._isApart && this.desktop.isTaken; }
+
+    // There, the window itself has a button for that.
+    get _isGivingBack() { return this._isWaiting && !this.desktop.isInView; }
+
+    _updateShow() {
+        const {isRunning, isInView} = this.desktop, keys = this.showKeys ? ` · ${this.showKeys}` : '';
+        const [text, name, icon] = this._isGivingBack ? ['Give back', 'Give its workspace back. Skyfall goes on there', 'media-playback-start-symbolic']
+            : isInView ? ['Back', `Back to your workspace${keys}`, 'go-previous-symbolic']
+                : ['Show', `Show Skyfall’s workspace${keys}`, 'view-reveal-symbolic'];
+        for (const button of this._showButtons) {
+            button.visible = isRunning && (this._isApart || isInView || button.get_parent() !== this._pill);
+            button.child.get_first_child().icon_name = icon;
+            button.child.get_last_child().text = text;
+            button.accessible_name = name;
+        }
+        this._pill[`${this._showButtons[1].visible ? 'add' : 'remove'}_style_class_name`]('apart');
+    }
+
+    // The same with keys.
+    toggleWorkspace() {
+        if (this.desktop.isRunning) {
+            this.desktop.toggle();
+            return;
+        }
+        this.open();
+        this._tell('My workspace is not open. Ask for something “in the background”, and I work there');
     }
 
     // Icons don't explain themselves: the small print says what this one does.
@@ -385,7 +444,30 @@ export class Bar {
             });
         } else {
             this._takeKeys();
+            this._prepare();
         }
+    }
+
+    // While the person still types or speaks Skyfall starts, and the model
+    // server wakes up and reads what every request begins with.
+    _prepare() {
+        const goesOn = items.length > 0;
+        if (this._early?.isAlive && this._early.goesOn === goesOn)
+            return;
+        this.unprepare();
+        // The server does one thing at a time, and the last one may still use it.
+        if (this._last?.isAlive)
+            return;
+        try {
+            this._early = new Run(goesOn, true);
+        } catch {
+            // Then the request itself says what is wrong.
+        }
+    }
+
+    unprepare() {
+        this._early?.stop();
+        this._early = null;
     }
 
     _takeKeys() {
@@ -402,11 +484,13 @@ export class Bar {
 
     _goOn() {
         this._hold = null;
-        this._run?.send({pause: this.desktop.isTaken});
+        this._wasWaiting = this._isWaiting;
+        this._run?.send({pause: this._wasWaiting});
         this._update();
     }
 
     close() {
+        this.unprepare();
         this._isShut = this._panel.hover;
         this._clearPause();
         this._stopListening();
@@ -459,7 +543,7 @@ export class Bar {
         this._newButton.visible = items.length > 0 && !this._run;
         this._stopButton.visible = this._pillStop.visible = this._run !== null;
         this._pillClose.visible = !this._run;
-        this._watchButton.visible = this.desktop.isRunning;
+        this._updateShow();
         // While it works this one does not end anything.
         const [icon, name] = this._run ? ['go-up-symbolic', 'Make it small. It works on'] : ['window-close-symbolic', 'Close'];
         this._closeButton.child.get_first_child().icon_name = icon;
@@ -474,16 +558,18 @@ export class Bar {
     // The title, the line and the marks, from what is going on.
     _update() {
         const look = this._voice ? 'listening' : !this._run ? this._result?.look ?? 'idle'
-            : this._hold === 'held' || this.desktop.isTaken ? 'held' : this._phase;
+            : this._hold === 'held' || this._isWaiting ? 'held' : this._phase;
         mark(this._mark, look);
         mark(this._pillMark, look);
-        this._title.text = TITLES[look];
+        this._title.text = look === 'held' && this._isWaiting ? TAKEN : TITLES[look];
+        this._now.text = this._isWaiting ? TAKEN : this._line;
+        this._updateShow();
         const seconds = Math.floor(((this._run ? GLib.get_monotonic_time() : lastEnd) - this._since) / 1e6);
         const time = `${Math.floor(seconds / 60)}:${`${seconds % 60}`.padStart(2, '0')}`;
         const steps = this._steps ? `${this._steps} step${this._steps > 1 ? 's' : ''} · ` : '';
         this._meta.text = this._run || this._result ? steps + time : '';
         this._pillMeta.text = this._run ? time : '';
-        this._pillSay.accessible_name = `${TITLES[look]}: ${this._now.text}. Say something to Skyfall`;
+        this._pillSay.accessible_name = `${this._title.text}: ${this._line}. Say something to Skyfall`;
         this._pill.accessible_name = this._run ? 'Skyfall is working' : 'Skyfall';
         this._offerSend();
         this._showHint();
@@ -644,7 +730,7 @@ export class Bar {
             this._rows.set(item, line);
             return;
         }
-        const isStep = ['step', 'note', 'asked'].includes(kind), row = new St.BoxLayout({style_class: `skyfall-row ${kind}`});
+        const isStep = ['step', 'note', 'asked', 'place'].includes(kind), row = new St.BoxLayout({style_class: `skyfall-row ${kind}`});
         line.x_expand = true;
         if (isStep) {
             row.add_child(new St.Label({text: item.number ?? {note: '…', asked: '?'}[kind] ?? '·', style_class: 'skyfall-number'}));
@@ -750,7 +836,7 @@ export class Bar {
         if (this._run) {
             this._run.send({say: text + remark});
             this._add('you', text);
-            this._now.text = `You said: ${text}`;
+            this._line = `You said: ${text}`;
             this._phase = 'thinking';
             this.close();
             return;
@@ -762,7 +848,7 @@ export class Bar {
 
     _start(text, goesOn) {
         // What it understood, to be seen at once.
-        this._now.text = text.replace(SPOKEN, '');
+        this._line = text.replace(SPOKEN, '');
         this._phase = 'thinking';
         this._result = null;
         this._steps = 0;
@@ -770,9 +856,14 @@ export class Bar {
         try {
             // It may still be thinking about what it learned.
             this._last?.stop();
-            this._run = this._last = new Run(text, goesOn, event => this._heard(event));
-            if (this.desktop.isTaken)
-                this._run.send({pause: true});
+            const early = this._early;
+            this._early = null;
+            const isReady = early?.isAlive && early.goesOn === goesOn;
+            if (!isReady)
+                early?.stop();
+            this._run = this._last = isReady ? early : new Run(goesOn);
+            this._run.begin(text, event => this._heard(event));
+            this._isApart = false;
         } catch (error) {
             this._end({how: 'failed', text: error.message});
             return;
@@ -790,8 +881,14 @@ export class Bar {
             this._take(event);
             break;
         case 'desktop':
-            if (event.own)
+            this._isApart = event.own;
+            if (event.own) {
                 this.desktop.begin();
+                this._add('place', `On my own workspace.${this.showKeys ? ` ${this.showKeys} shows it, and brings you back` : ''}`);
+            }
+            // It may be in the person's hands from before.
+            if (!this._hold)
+                this._goOn();
             break;
         case 'thinking':
             this._phase = 'thinking';
@@ -818,7 +915,7 @@ export class Bar {
         const said = plain(text);
         this._phase = event === 'step' ? 'working' : 'thinking';
         this._steps = Number(said.number ?? this._steps);
-        this._now.text = said.text.split('\n')[0];
+        this._line = said.text.split('\n')[0];
         this._add(event, said.text, {number: said.number});
         this._update();
     }
@@ -834,6 +931,7 @@ export class Bar {
         this._state('asking');
         this._popup = new Popup(question, details, wantsText, this._monitor, (agreed, text, remark) => {
             this._popup = null;
+            this._showButtons.length = 2;
             this._stopListening();
             if (this._run !== run)
                 return;
@@ -844,7 +942,10 @@ export class Bar {
             this._state('working');
             this._show(this._pill);
         }, !wantsText, {
-            button: this._small('audio-input-microphone-symbolic', 'Speak', () => this.listen()), keys: this.speakKeys});
+            button: this._small('audio-input-microphone-symbolic', 'Speak', () => this.listen()), keys: this.speakKeys},
+        // To see what the question is about.
+        this._isApart ? this._showButton() : null);
+        this._updateShow();
         // Who asked by voice answers by voice.
         if (this._speaks && !this._voice && Settings.get('SKYFALL_HEAR_ANSWERS', 'on') === 'on') {
             this._startListening(ANSWER_S);
@@ -852,8 +953,9 @@ export class Bar {
         }
     }
 
-    _end({how, text}) {
+    _end({how, text, left}) {
         this._run = null;
+        this.desktop.isWorking = false;
         this._clear('no');
         this._clearPause();
         // Who is speaking goes on: that is the next request then.
@@ -865,8 +967,10 @@ export class Bar {
         const look = how === 'finished' ? 'done' : how === 'failed' ? 'failed' : 'stopped';
         this._add(look === 'done' ? 'answer' : look,
             look === 'done' ? text || 'Done.' : !text ? 'Stopped.' : look === 'stopped' ? `Stopped: ${explained(text)}` : explained(text));
-        this._result = {look, text: unformatted(items.at(-1).text).split('\n')[0]};
-        this._now.text = this._result.text;
+        if (left?.length)
+            this._add('place', `Still open on my workspace: ${left.join(', ')}`);
+        this._result = {look, text: unformatted(items.findLast(it => it.kind !== 'place').text).split('\n')[0]};
+        this._line = this._result.text;
         this._state(this._voice ? 'listening' : how === 'failed' ? 'failed' : 'idle');
         // It does not take the keys from whatever the person is doing now.
         if (this.isOpen) {
@@ -900,6 +1004,7 @@ export class Bar {
     destroy() {
         const run = this._run;
         this._run = null;
+        this.unprepare();
         this._stopListening();
         this._popup?.close(null);
         run?.stop();

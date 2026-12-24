@@ -21,6 +21,7 @@
   border-radius: 99px;
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
 }
+.skyfall-pill.apart { width: 33em; }
 .skyfall-pill:hover { border-color: #9b8cff; }
 
 /* The marks: violet while something goes on. */
@@ -63,8 +64,8 @@
 .skyfall-you:rtl { margin-left: 0; margin-right: 5em; }
 .skyfall-row { spacing: 0.55em; }
 .skyfall-steps { spacing: 0.3em; }
-.skyfall-row.step, .skyfall-row.note, .skyfall-row.asked { color: #b6b1c6; font-size: 0.93em; }
-.skyfall-row.step.now, .skyfall-row.note.now { color: #f6f5fa; }
+.skyfall-row.step, .skyfall-row.note, .skyfall-row.asked, .skyfall-row.place { color: #b6b1c6; font-size: 0.93em; }
+.skyfall-row.step.now, .skyfall-row.note.now, .skyfall-row.place.now { color: #f6f5fa; }
 .skyfall-number { width: 1.5em; text-align: right; color: #a99cff; font-feature-settings: "tnum"; }
 .skyfall-number:rtl { text-align: left; }
 .skyfall-said { font-weight: 700; color: #f6f5fa; }

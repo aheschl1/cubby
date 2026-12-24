@@ -12,6 +12,7 @@ import Testing
 private final class ScriptedPlanner: PlannerModel {
     var steps: [String]
     var prompts: [String] = []
+    var systems: Set<String> = []
     var past: [OpenAIModel.Turn] = []
     var thinking: [Int] = []
     var pictures: [Bool] = []
@@ -27,6 +28,7 @@ private final class ScriptedPlanner: PlannerModel {
         }
         self.thinking.append(thinking)
         self.past = past
+        systems.insert(system)
         pictures.append(image != nil)
         prompts.append(user)
         try onPlan(prompts.count)
@@ -163,9 +165,59 @@ struct OpenAgentTests {
         tools.hasWindow = false
         #expect(run(planner, tools, picks: nil) == .answered("all done"))
         #expect(tools.acted == ["press_key"] && planner.prompts[0].contains("no window in front"))
+        // Windows on another workspace don't come by themselves: it waits a moment once, not at every look.
+        #expect(tools.calls.count { $0.tool == "focused_window" } < 25)
         let locked = FakeTools([])
         (locked.hasWindow, locked.dialogs) = (false, { ["locked"] })
         #expect(isStopped(run(ScriptedPlanner([step("press", text: "Escape")]), locked, picks: nil)) && locked.acted.isEmpty)
+    }
+
+    @Test("A look while the request was still written counts as the first of two, if it was the same", arguments: [true, false])
+    func earlyLook(isSame: Bool) {
+        let tools = FakeTools(shop), planner = ScriptedPlanner([])
+        var reads = 0
+        tools.onRead = { _, _ in reads += 1 }
+        var options = AgentOptions()
+        (options.live, options.settle, options.settleLimit) = (true, 0.05, 2)
+        let agent = Agent(
+            desktop: LinuxDesktop(tools: tools, reader: tools, apps: [], keyboard: false, launch: { _ in }), model: PickingModel(nil),
+            options: options, confirm: { _ in false }, log: { _ in })
+        agent.lookEarly()
+        Thread.sleep(forTimeInterval: 0.06)
+        if !isSame { tools.tree.append(control(9, "button", "New")) }
+        #expect(agent.run("x", planner: planner, answer: { _ in nil }) == .answered("all done") && planner.prompts.count == 1)
+        #expect(reads == (isSame ? 2 : 3) && planner.prompts[0].contains("New") == !isSame)
+    }
+
+    @Test("What was seen early on the person's desktop is never used on Skyfall's own, and no pointer is made there")
+    func earlyElsewhere() {
+        let theirs = FakeTools(shop), own = FakeTools([control(1, "button", "Only there")]), planner = ScriptedPlanner([])
+        var options = AgentOptions()
+        (options.live, options.settle, options.settleLimit) = (true, 0.05, 2)
+        func agent(_ tools: FakeTools, isApart: Bool) -> Agent {
+            Agent(
+                desktop: LinuxDesktop(tools: tools, reader: tools, apps: [], keyboard: false, isApart: isApart, launch: { _ in }),
+                model: PickingModel(nil), options: options, confirm: { _ in false }, log: { _ in })
+        }
+        agent(theirs, isApart: false).lookEarly()
+        let before = theirs.calls.count
+        Thread.sleep(forTimeInterval: 0.06)
+        var reads = 0
+        own.onRead = { _, _ in reads += 1 }
+        #expect(agent(own, isApart: true).run("x", planner: planner, answer: { _ in nil }) == .answered("all done"))
+        // Both looks at the start are its own.
+        #expect(reads == 2 && planner.prompts[0].contains("Only there"))
+        #expect(!planner.prompts[0].contains("Checkout") && theirs.calls.count == before)
+        #expect(!own.calls.contains { $0.tool == "prepare_pointer" })
+    }
+
+    @Test("The pointer is made ready while the model thinks, but not for a preview", arguments: [true, false])
+    func pointerAhead(isLive: Bool) {
+        let tools = FakeTools(shop), planner = ScriptedPlanner([])
+        var prepared = 0
+        planner.onPlan = { _ in prepared = tools.calls.count { $0.tool == "prepare_pointer" } }
+        _ = run(planner, tools, picks: nil, configure: { $0.live = isLive })
+        #expect(prepared == (isLive ? 1 : 0) && tools.acted.isEmpty)
     }
 
     @Test("Ids that are not there, not usable or passwords")
@@ -507,6 +559,15 @@ struct OpenAgentTests {
         }
     }
 
+    @Test("What came of a step only while the next was decided is looked at first", arguments: ["press", "done"])
+    func lateEffect(next: String) {
+        let tools = FakeTools(shop), planner = ScriptedPlanner([step("press", text: "ctrl+o"), step(next, text: next == "press" ? "Escape" : "opened it")])
+        planner.onPlan = { if $0 == 2 { tools.tree.append(control(9, "button", "Try again")) } }
+        #expect(run(planner, tools, picks: nil) == .answered("all done"))
+        #expect(tools.acted == ["press_key"])
+        #expect(planner.prompts.count == 3 && planner.prompts[2].contains("only now something came") && planner.prompts[2].contains("Try again"))
+    }
+
     @Test("A window that comes up while it plans is looked at, and nothing goes to it unseen")
     func lateWindow() {
         let tools = FakeTools(shop), planner = ScriptedPlanner([step("click", id: 0, target: "Catalogue button"), step("click", id: 0, target: "Catalogue button")])
@@ -623,13 +684,27 @@ struct OpenAgentTests {
         }
     }
 
+    @Test("Every request begins with the same words, apps included, so that the server has read them")
+    func sameBeginning() {
+        let planner = ScriptedPlanner([step("press", text: "Tab"), step("done", text: "one"), step("done", text: "two")])
+        var kept = Conversation()
+        _ = run(planner, FakeTools(shop), picks: nil, goal: "first", remember: { kept = $0 })
+        _ = run(planner, FakeTools(shop), picks: nil, goal: "second")
+        _ = run(planner, FakeTools(shop), picks: nil, goal: "third", after: kept)
+        #expect(planner.systems.count == 1 && planner.systems.first?.contains("\n\nInstalled apps: ") == true)
+        #expect(planner.prompts.count == 4 && !planner.prompts.contains { $0.contains("Installed apps") })
+    }
+
     @Test("Steps decided ahead run without asking the planner again")
     func rowOfSteps() {
         let tools = FakeTools(shop), planner = ScriptedPlanner([
             step("click", id: 0, target: "Catalogue", then: [step("click", id: 1, target: "Wish list"), step("press", text: "Tab"), step("type", id: 2, text: "lamp")]),
         ])
+        var actedAtRead: [Int] = []
+        tools.onRead = { tools, _ in actedAtRead.append(tools.acted.count) }
         #expect(run(planner, tools, picks: nil, configure: { $0.checksEveryClick = false }) == .answered("all done"))
         #expect(tools.acted == ["perform_action", "perform_action", "press_key", "set_value"] && planner.prompts.count == 2)
+        #expect((1...3).allSatisfy { acted in actedAtRead.count { $0 == acted } == 1 }, "read once between two steps")
         #expect(planner.prompts[1].contains("1. click Catalogue\n2. click Wish list\n3. press"))
     }
 

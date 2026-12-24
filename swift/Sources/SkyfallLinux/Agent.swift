@@ -83,6 +83,8 @@ public final class Agent {
     let log: (String) -> Void
     private var done: [String] = []
     private var lastField: Element?
+    /// The last look found no window with the focus.
+    private var isBare = false
 
     /// `confirm` asks the person about a risky step.
     public init(
@@ -277,32 +279,56 @@ public final class Agent {
         let began = Date()
         var tries = 0, isStuck = false
         while tries < 8 {
-            do { return try desktop.read() } catch let stop as HardStop { throw stop } catch {
+            do {
+                let screen = try desktop.read()
+                isBare = false
+                return screen
+            } catch let stop as HardStop { throw stop } catch {
                 if "\(error)".contains(ScreenReader.unanswered), Date().timeIntervalSince(began) < options.answerLimit {
                     if !isStuck { log("   a window does not answer, waiting for it") }
                     isStuck = true
                 } else { tries += 1 }
                 // Nothing can come to the front of an empty desktop by itself.
                 if desktop.isEmpty { break }
+                // The windows there are may be on another workspace. When one closes, the next has the focus at once.
+                if error is NoWindow, isBare || tries >= 3 { break }
                 Thread.sleep(forTimeInterval: options.settle)
             }
         }
         do { return try desktop.read() } catch let stop as HardStop { throw stop } catch {
-            do { return try desktop.readEmpty() } catch let stop as HardStop { throw stop } catch _ { throw error }
+            do {
+                let screen = try desktop.readEmpty()
+                isBare = true
+                return screen
+            } catch let stop as HardStop { throw stop } catch _ { throw error }
         }
+    }
+
+    /// To be called before a request, if there is time: browsers fill in their tree only once somebody asks for it.
+    /// Once and without patience, since the request may come at any moment, and be for another desktop.
+    public func lookEarly() {
+        let began = Date()
+        desktop.early = (try? desktop.read()).map { ($0, began) }
     }
 
     /// How long "loading" counts when nothing on the screen changes any more.
     static let loadingLimit = 1.5
 
+    /// How long it waits for keys to show an effect. Most that show none by then never do, such as copying, and
+    /// before the next step the open planner's loop looks whether something came after all.
+    static let keyPatience = 1.2
+
     /// The screen once it holds still. Only opening an app may change which
     /// app is in front.
-    func settled(after before: Screen?, mayLeave: Bool) throws -> Screen {
+    func settled(after before: Screen?, mayLeave: Bool, patience: Double = 2.5, isStart: Bool = false) throws -> Screen {
         let deadline = Date().addingTimeInterval(options.settleLimit)
-        let patience = Date().addingTimeInterval(min(2.5, options.settleLimit))
+        let patience = Date().addingTimeInterval(min(patience, options.settleLimit))
         // Many a page says it is loading for as long as it is open.
         let loading = Date().addingTimeInterval(min(Self.loadingLimit, options.settleLimit))
-        var last: Screen?, looked = Date()
+        // What was there before the first step stands still already: look at once, and again to be sure.
+        var last: Screen?, looked = isStart ? .distantPast : Date()
+        if isStart, let early = desktop.early { (last, looked) = (early.screen, early.at) }
+        desktop.early = nil
         while true {
             // A look at a large page takes longer than that by itself.
             Thread.sleep(forTimeInterval: max(0, options.settle - Date().timeIntervalSince(looked)))

@@ -166,6 +166,32 @@ private func message(_ body: () throws -> Void) -> String {
         #expect(turn.get("messages")?.arrayValue?.compactMap { $0.get("role")?.stringValue } == ["system", "user", "assistant", "user"])
         #expect(turn.get("messages")?[2]?.get("reasoning_content")?.stringValue == "because")
         #expect(turn.get("max_tokens")?.intValue == 310 && turn.get("temperature") == nil)
+        // Reading ahead: the same but for the last message, and next to nothing to write.
+        try model.warmUp(system: "s", past: past, schema: .object([]), thinking: 300)
+        let ahead = try JSON.parse(try #require(server.requests.last).body)
+        #expect(ahead.get("messages")?.arrayValue?.dropLast() == turn.get("messages")?.arrayValue?.dropLast())
+        #expect(ahead.get("max_tokens")?.intValue == 1)
+        for key in ["reasoning_effort", "chat_template_kwargs", "response_format"] { #expect(ahead.get(key) == turn.get(key)) }
+    }
+
+    @Test("Cancelling also ends what waits for the request under way, and nothing after it")
+    func cancelsWaiting() async throws {
+        let server = try FakeServer { path, body in
+            if body.contains("Ready?") { Thread.sleep(forTimeInterval: 1) }
+            return path == "/v1/models" ? (200, [], #"{"data": [{"id": "qwen"}]}"#) : (200, [], #"{"choices": [{"message": {"content": "{}"}}]}"#)
+        }
+        let model = try OpenAIModel(endpoint: server.endpoint)
+        func isDone(_ user: String) -> Bool {
+            (try? model.complete(system: "s", past: [], user: user, schema: .object([]), maxTokens: 5)) != nil
+        }
+        async let ahead = Task.detached { isDone("Ready?") }.value
+        while server.requests.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        async let waiting = Task.detached { isDone("waiting") }.value
+        try await Task.sleep(for: .milliseconds(200))
+        model.cancel()
+        #expect(await [ahead, waiting] == [false, false])
+        #expect(!server.requests.contains { $0.body.contains("waiting") })
+        #expect(isDone("next"))
     }
 
     @Test("Probability outside the allowed answers is doubt, not confidence")

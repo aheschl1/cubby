@@ -19,8 +19,8 @@
 .skyfall-example { border-color: #dcd7ea; color: #5240b5; }
 .skyfall-example:hover, .skyfall-fold:hover { background-color: #ebe8f3; color: #211d2e; }
 .skyfall-you { background-color: #e6e0ff; }
-.skyfall-row.step, .skyfall-row.note, .skyfall-row.asked { color: #5f5a70; }
-.skyfall-row.step.now, .skyfall-row.note.now, .skyfall-said { color: #211d2e; }
+.skyfall-row.step, .skyfall-row.note, .skyfall-row.asked, .skyfall-row.place { color: #5f5a70; }
+.skyfall-row.step.now, .skyfall-row.note.now, .skyfall-row.place.now, .skyfall-said { color: #211d2e; }
 .skyfall-number { color: #6a55d9; }
 .skyfall-field { border-color: #857f99; background-color: #f8f7fc; }
 .skyfall-field:focus { border-color: #6a55d9; box-shadow: inset 0 0 0 1px #6a55d9; }

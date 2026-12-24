@@ -64,6 +64,8 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
                 .write(to: URL(fileURLWithPath: file))
             if let screenSize { return .object([("coordinate_width", .int(screenSize.0)), ("coordinate_height", .int(screenSize.1))]) }
             return reply
+        // Nothing moves, and nothing is clicked.
+        case "prepare_pointer": return reply
         case "focused_window" where !hasWindow: return .object([("focused_window", .null)])
         case "focused_window":
             return .object([("focused_window", json(window.id, window.pid, window.app, window.title))])

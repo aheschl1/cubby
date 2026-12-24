@@ -35,8 +35,8 @@ public struct OwnDesktop: Sendable {
             guard let equals = line.firstIndex(of: "=") else { continue }
             found[String(line[..<equals])] = String(line[line.index(after: equals)...])
         }
-        for name in needed where found[name]?.isEmpty != false { throw SkyfallError("my own desktop has no \(name)") }
-        for name in different where found[name] == theirs[name] { throw SkyfallError("my own desktop has the \(name) of yours") }
+        for name in needed where found[name]?.isEmpty != false { throw SkyfallError("my own workspace has no \(name)") }
+        for name in different where found[name] == theirs[name] { throw SkyfallError("my own workspace has the \(name) of yours") }
         // The pointer that the helper makes itself is one for the whole
         // computer. Its marks are for a person to see. What it was allowed on
         // the person's desktop is no business of this one.

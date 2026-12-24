@@ -21,6 +21,8 @@ extension Agent {
     static let maxFailed = 8
     /// How often it takes the same step on the same screen.
     static let maxRepeats = 2
+    /// So many seconds after a look nobody can have done anything yet.
+    static let isJustNow = 0.03
     /// Tokens to think with after a step went wrong, a few seconds' worth.
     static let thinking = 600
     /// Tokens for the thoughts that a careful run starts and ends with.
@@ -59,6 +61,21 @@ extension Agent {
         }
     }
 
+    /// What it may open.
+    private var plannerApps: [AppRef] {
+        desktop.apps().filter { options.terminal || !isTerminalApp($0.name) && !isTerminalApp($0.bundleId) }
+    }
+
+    private var systemPrompt: String {
+        PlannerPrompt.system(terminal: options.terminal, sees: options.sight != .never, apps: plannerApps.map(\.name))
+    }
+
+    /// For while the person still types or speaks: lets the model server read ahead. Nothing of the screen is in that.
+    public func prepare(_ model: OpenAIModel, after conversation: Conversation) -> @Sendable () -> Void {
+        let (system, past, sees, thinking) = (systemPrompt, conversation.past, options.sight != .never, options.thinking)
+        return { try? model.warmUp(system: system, past: past, schema: Proposal.schema(sees: sees), thinking: thinking) }
+    }
+
     private func work(
         _ request: String, planner: any PlannerModel, after conversation: Conversation, inbox: Inbox, memory: Memory?,
         remember: (Conversation) -> Void, answer: (String) -> String?
@@ -66,13 +83,15 @@ extension Agent {
         do {
             desktop.noteTerminals(ours: conversation.terminals)
             var goal = request
-            let apps = desktop.apps().filter { options.terminal || !isTerminalApp($0.name) && !isTerminalApp($0.bundleId) }
+            let apps = plannerApps, system = systemPrompt
             // Browsers fill in their tree only once somebody asks for it.
-            var screen = try settled(after: nil, mayLeave: true)
+            var screen = try settled(after: nil, mayLeave: true, isStart: true)
+            // Goes on while the model thinks about the first step.
+            if options.live, !desktop.isApart { desktop.preparePointer() }
             var past = conversation.past, notes = conversation.notes
             /// What happened since the planner was last asked.
             var history = conversation.news
-                + [past.isEmpty ? PlannerPrompt.opening(goal: goal, apps: apps.map(\.name)) : PlannerPrompt.next(goal: goal)]
+                + [past.isEmpty ? PlannerPrompt.opening(goal: goal) : PlannerPrompt.next(goal: goal)]
                 + PlannerPrompt.place(isApart: desktop.isApart, after: past)
                 + (memory?.begin(goal, after: past) ?? [])
             func keep(_ news: [String]) {
@@ -147,8 +166,12 @@ extension Agent {
                 guard let name = names.mixedUp(in: text), doubted.insert(name.said).inserted else { return nil }
                 return "you wrote \"\(name.said)\", which was nowhere on the screens; \"\(name.seen.joined(separator: "\", \""))\" was. Correct it, or repeat the step if you are sure"
             }
+            /// Nothing was to be seen of the last step. It may still come.
+            var isUnseen = false
             /// Steps the planner decided ahead, each with the control it is about.
             var queue: [(step: Proposal, element: Element?)] = []
+            /// When the screen was read between two of them.
+            var lookedBetween = Date.distantPast
             /// The first step of such a row, and the screen before it.
             var began = (key: "", state: "")
             func dropQueue() -> String {
@@ -213,7 +236,7 @@ extension Agent {
                     desktop.bar?.send("thinking")
                     do {
                         turn = try planner.plan(
-                            system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
+                            system: system, past: past,
                             user: PlannerPrompt.user(
                                 goal: goal, news: news, notes: notes, screen: screen, windows: windows,
                                 sees: sees, picture: picture != nil),
@@ -256,6 +279,16 @@ extension Agent {
                     }
                 }
 
+                if step.kind == .done, isUnseen {
+                    isUnseen = false
+                    let now = try look()
+                    guard now.windowId == screen.windowId, now.content == screen.content else {
+                        history.append("NOT DONE: done: only now something came of the last step, see the screen")
+                        log("   the screen changed after all")
+                        screen = try settled(after: nil, mayLeave: true)
+                        continue
+                    }
+                }
                 switch step.kind {
                 case .done where !checked && options.live && steps >= (options.careful ? 1 : Self.worthChecking):
                     (checked, ponders, asksToSee) = (true, options.careful, sees)
@@ -407,10 +440,12 @@ extension Agent {
                     }
                     // Going to the terminal and back may close the menu it is in.
                     agreed[asked] = steps
+                    lookedBetween = .distantPast
                 }
 
                 inbox.waitWhilePaused()
-                let now = try look()
+                // Between two steps in a row it was read just now, after the one before.
+                let now = try Date().timeIntervalSince(lookedBetween) < Self.isJustNow ? screen : look()
                 let closed = now.pid != screen.pid && screen.windowId != 0 && !desktop.isWindowOpen(screen.windowId)
                 /// Why the step no longer fits what is there now.
                 var stale: String?
@@ -418,12 +453,15 @@ extension Agent {
                 if now.windowId != screen.windowId {
                     // One that it opened and that took a while, or the person's doing. Either way the step was not meant for it.
                     stale = closed ? "that window closed" : "another window is in front now"
+                } else if isUnseen, now.content != screen.content {
+                    stale = "only now something came of the step before it, see the screen"
                 } else if case .clickPoint = action, now.state != screen.state {
                     stale = "the screen changed since the picture was taken"
                 } else {
                     do { current = try retarget(action, on: now) } catch { stale = "\(error)" }
                     if stale == nil, !risky, isRisky(current, step, on: now) { stale = "the screen changed" }
                 }
+                isUnseen = false
                 if let stale {
                     screen = now
                     try reject("\(done): \(stale)", orStop: "The screen keeps changing: \(stale)")
@@ -479,14 +517,22 @@ extension Agent {
                     let next = try look()
                     history.append("\(steps). \(done)")
                     memory?.note(current, step, on: now, .worked)
-                    if next.windowId == now.windowId, !next.busy { screen = next; continue }
+                    if next.windowId == now.windowId, !next.busy {
+                        (screen, lookedBetween) = (next, Date())
+                        continue
+                    }
                     screen = try settled(after: now, mayLeave: true)
                     if screen.windowId != now.windowId {
                         history[history.count - 1] += " -> now in front: \(screen.appName) - \(screen.title)\(dropQueue())"
                     }
                     continue
                 }
-                screen = try settled(after: now, mayLeave: true)
+                let isKeys = switch current {
+                case .press(let combo): !["return", "space"].contains(combo.key)
+                case .type: !step.submit && !shell
+                default: false
+                }
+                screen = try settled(after: now, mayLeave: true, patience: isKeys ? Self.keyPatience : 2.5)
                 if shell, step.kind == .type, screen.windowId == now.windowId {
                     do { screen = try desktop.readBack(screen, to: step.text, after: now) } catch let stop as HardStop { throw stop } catch {}
                 }
@@ -512,6 +558,7 @@ extension Agent {
                 if screen.windowId != now.windowId {
                     outcome += " -> now in front: \(screen.appName) - \(screen.title)"
                 } else if screen.state == (follows ? began.state : now.state) {
+                    isUnseen = true
                     // Copying, or moving the cursor, is not to be seen.
                     if case .press = action { outcome += " -> sent, nothing to see, as is normal for save, copy, cut and moving the cursor" } else {
                         outcome += " -> nothing changed"

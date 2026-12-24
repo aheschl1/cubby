@@ -27,6 +27,9 @@ public final class OpenAIModel: Model, @unchecked Sendable {
     private let session: URLSession
     private let timeout: Double
     private let lock = NSLock()
+    /// Held during a request. Two at a time would get in each other's way.
+    private let oneAtATime = NSLock()
+    private var cancels = 0
     private let modelId: String
     private var router: (appName: String?, summary: String) = (nil, "")
 
@@ -70,8 +73,11 @@ public final class OpenAIModel: Model, @unchecked Sendable {
 
     deinit { session.invalidateAndCancel() }
 
-    /// End the request that is under way; its caller gets an error.
-    public func cancel() { session.getAllTasks { $0.forEach { $0.cancel() } } }
+    /// End the request that is under way, and those that wait for it; their callers get an error.
+    public func cancel() {
+        lock.withLock { cancels += 1 }
+        session.getAllTasks { $0.forEach { $0.cancel() } }
+    }
 
     // MARK: Model
 
@@ -189,6 +195,13 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         return Turn(user: user, reply: said?.get("content")?.stringValue ?? "", reasoning: said?.get("reasoning_content")?.stringValue ?? "")
     }
 
+    /// Lets the server read what the next `complete` with the same `system`, `past` and kind of thinking begins with, so
+    /// that this one only has to wait for the rest. It keeps what it knows up to where the last user message begins.
+    public func warmUp(system: String, past: [Turn] = [], schema: JSONValue, thinking: Int = 0) throws {
+        // One token in all, since that is the least it can be asked for.
+        _ = try complete(system: system, past: past, user: "Ready?", schema: schema, maxTokens: 1 - thinking, thinking: thinking)
+    }
+
     // MARK: Requests
 
     /// The best target and the model's own probability of answering it. Not
@@ -273,7 +286,12 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(JSON.stringify(body).utf8)
-        guard let choice = try Self.send(request, on: session, timeout: timeout).get("choices")?[0] else {
+        let before = lock.withLock { cancels }
+        let reply = try oneAtATime.withLock {
+            guard lock.withLock({ cancels }) == before else { throw SkyfallError("cannot reach the model server: cancelled") }
+            return try Self.send(request, on: session, timeout: timeout)
+        }
+        guard let choice = reply.get("choices")?[0] else {
             throw SkyfallError("the model server returned no reply")
         }
         return choice

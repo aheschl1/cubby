@@ -498,19 +498,28 @@ another way. `--rules` uses the word rules of `NextStep.swift` instead.
   `SKYFALL_MEMORY=off` switches it off; benchmarks need that, or an empty file.
 - Pointer clicks need a display scale of 100%.
 
-It can work on a desktop of its own while you go on with yours: a second GNOME
-Shell without a screen, started by `linux/own-desktop`, whose path goes into
-`SKYFALL_DESKTOP_PROGRAM`. Off by default. `SKYFALL_OWN_DESKTOP=on` makes it the
-usual place, `--own-desktop` and `--my-desktop` choose for one request, and so do
-your words ("in the background", "here on my screen"); a question to the model
-about your request alone decides that, before any screen is read.
+It can work on a workspace of its own while you go on with yours. Say so in the
+request ("in the background", "on your own workspace"; "here on my screen" for
+yours), switch it on in the menu ("Works on its own workspace") or with
+`SKYFALL_OWN_DESKTOP=on`, or give `--own-desktop` or `--my-desktop`. A question
+to the model about your request alone decides what your words mean, before any
+screen is read. It is off by default.
 
+- It comes up as the last workspace, and never takes you there by itself. "Show"
+  in the bar or Ctrl+Alt+W goes there, "Back" or the same keys bring you back
+  (`SKYFALL_SHOW_KEYS` in the settings). GNOME's own Super+Page Down and Up do too.
+- There you only watch. "Take over" gives you its mouse and keys, for a sign-in
+  for example, and Skyfall waits until you press "Give back".
+- Behind it is a second GNOME Shell without a screen, started by
+  `linux/own-desktop`, whose path goes into `SKYFALL_DESKTOP_PROGRAM`. The window
+  shows its picture, and draws nothing while you are elsewhere.
 - Shared: your files and settings. Not shared: open windows and unsaved texts,
   the clipboard, browser profiles and their sign-ins, passwords, mail and
   calendar accounts, sound. Browsers start there with a profile of their own.
-- What is open there at the end stays, for the next request or for you:
-  `own-desktop watch` shows it, `own-desktop close` ends it unless something is
-  unsaved. Logging out ends it as well.
+- At the end an empty workspace closes by itself. Windows that are left stay, for
+  you or for the next request, and the bar says which. Close the workspace with
+  the cross at its top right: if something is not saved, you are asked there.
+  Logging out ends it as well.
 - `scripts/test_own_desktop.sh` starts and ends one in your session and checks
   that the session is as it was.
 

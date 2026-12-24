@@ -25,8 +25,9 @@ export class Popup {
     // `answered` is called once: (true, text), (false, text), or (null, '')
     // when the shell takes the question away. What was spoken has a remark for
     // the model as well. With `mayDiffer` the person can write what to do
-    // instead, which is a no. `speak` has the button and the keys for that.
-    constructor(question, details, wantsText, monitor, answered, mayDiffer = false, speak = null) {
+    // instead, which is a no. `speak` has the button and the keys for that,
+    // `show` is a button that goes where it would happen.
+    constructor(question, details, wantsText, monitor, answered, mayDiffer = false, speak = null, show = null) {
         this._answered = answered;
         this._grabs = new Map();
         this._monitor = monitor ?? Main.layoutManager.focusMonitor ?? Main.layoutManager.primaryMonitor;
@@ -42,7 +43,9 @@ export class Popup {
         top.add_child(icon);
         top.add_child(new St.Label({
             text: wantsText ? 'Skyfall needs to know' : 'Skyfall asks you first',
-            style_class: 'skyfall-title', y_align: Clutter.ActorAlign.CENTER}));
+            style_class: 'skyfall-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+        if (show)
+            top.add_child(show);
         this._panel.add_child(top);
         this._panel.add_child(label(question, 'skyfall-popup-question'));
         if (details.length) {

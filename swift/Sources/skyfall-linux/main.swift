@@ -7,14 +7,15 @@ let usage = """
     Usage: skyfall-linux [--live] [--max-steps N] [--think N] [--keyboard] [--no-terminal] [--check-all] [--careful] [--see never|needed|always] [--rules] "request"
            skyfall-linux stop     end a running request now
            skyfall-linux screen   print what the front window offers
-           skyfall-linux --bar    for the bar: requests and answers come as JSON lines
+           skyfall-linux --bar    for the bar: requests and answers come as JSON lines;
+                                  with --early it gets ready and waits for the request
 
     Without --live nothing is clicked or typed: it prints the next step.
     --live also needs SKYFALL_LIVE_HOST set to this machine's name.
     --keyboard allows shortcuts and lists that only answer to keys; GNOME asks
     for permission the first time.
     --continue goes on from the last request, if that was within the hour.
-    --own-desktop works on a hidden desktop of its own, --my-desktop on yours.
+    --own-desktop works on a workspace of its own, --my-desktop on yours.
     Without them your words decide, then SKYFALL_OWN_DESKTOP=on.
     --rules plans with word rules instead of the model: quick, simple requests.
     The model comes from SKYFALL_MODEL_ENDPOINT (see README).
@@ -112,7 +113,7 @@ do {
     if arguments == ["stop"] { stopRunning() }
     var options = AgentOptions()
     var goal: [String] = []
-    var rules = false, continues = false, place: Place?
+    var rules = false, continues = false, isEarly = false, place: Place?
     options.maxSteps = 60
     options.sight = .needed
     options.thinking = 1500
@@ -128,6 +129,8 @@ do {
         case "--bar":
             let inbox = Inbox(interrupt: { openAIModels.withLock { $0.forEach { $0.cancel() } } })
             bar = Bar(inbox: inbox) { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) }
+        // The bar is open, and the request comes later or never.
+        case "--early": isEarly = true
         case "--no-terminal": options.terminal = false
         case "--careful": options.careful = true
         case "--check-all": options.checksEveryClick = true
@@ -148,23 +151,35 @@ do {
         default: goal.append(argument)
         }
     }
-    if let bar {
-        guard let first = readLine().flatMap(JSON.parseOptional), let request = first.get("request")?.stringValue else { fail("The bar sent no request.") }
-        (goal, continues) = ([request], first.get("continue")?.boolValue == true)
-        Thread.detachNewThread {
-            while let line = readLine() { bar.receive(line) }
-            // The bar is gone, and with it the person's way to say stop.
-            kill(getpid(), SIGTERM)
+    let logging = environment["SKYFALL_LOG"] ?? "on"
+    var lock: Int32 = -1
+    /// Takes the request from the bar, and the lock for it.
+    func begin() {
+        if let bar {
+            guard let first = readLine().flatMap(JSON.parseOptional), let request = first.get("request")?.stringValue else { fail("The bar sent no request.") }
+            (goal, continues) = ([request], first.get("continue")?.boolValue == true)
+            Thread.detachNewThread {
+                while let line = readLine() { bar.receive(line) }
+                // The bar is gone, and with it the person's way to say stop.
+                kill(getpid(), SIGTERM)
+            }
+        }
+        guard !goal.isEmpty else { fail(usage) }
+        lock = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { fail("Another request is running.") }
+        ftruncate(lock, 0)
+        _ = "\(getpid())".withCString { write(lock, $0, strlen($0)) }
+        if options.live, logging != "off", let settingsFolder {
+            log = Log(in: settingsFolder.appendingPathComponent("logs"))
+            let built = (try? FileManager.default.attributesOfItem(atPath: Bundle.main.executablePath ?? ""))?[.modificationDate] as? Date
+            log?.write("asked: \(goal.joined(separator: " "))")
+            log?.write("\(bar == nil ? "from a terminal" : "from the bar")\(continues ? ", goes on from the last request" : ""), terminal "
+                + "\(options.terminal ? "on" : "off"), careful \(options.careful ? "on" : "off"), program installed \(built.map { "\($0)" } ?? "?")")
         }
     }
-    guard !goal.isEmpty else { fail(usage) }
     if options.live { try requireLiveHost(allowed: environment["SKYFALL_LIVE_HOST"]) }
     options.copies = environment["HOME"].map { URL(fileURLWithPath: "\($0)/.local/share/skyfall/before") }
-
-    let lock = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { fail("Another request is running.") }
-    ftruncate(lock, 0)
-    _ = "\(getpid())".withCString { write(lock, $0, strlen($0)) }
+    if !isEarly { begin() }
 
     var tools = try MCPClient(command: environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux")
     installEmergencyStop()
@@ -186,14 +201,6 @@ do {
         for element in screen.elements where element.enabled { say("  \(element.role) \"\(element.label)\"") }
         exit(0)
     }
-    let logging = environment["SKYFALL_LOG"] ?? "on"
-    if options.live, logging != "off", let settingsFolder {
-        log = Log(in: settingsFolder.appendingPathComponent("logs"))
-        let built = (try? FileManager.default.attributesOfItem(atPath: Bundle.main.executablePath ?? ""))?[.modificationDate] as? Date
-        log?.write("asked: \(goal.joined(separator: " "))")
-        log?.write("\(bar == nil ? "from a terminal" : "from the bar")\(continues ? ", goes on from the last request" : ""), terminal "
-            + "\(options.terminal ? "on" : "off"), careful \(options.careful ? "on" : "off"), program installed \(built.map { "\($0)" } ?? "?")")
-    }
     guard let backend = try ModelBackend.fromEnvironment() else { fail("Set SKYFALL_MODEL_ENDPOINT. See README.") }
     let model = try backend.makeModel()
     _ = try model.ensureReady()
@@ -203,20 +210,35 @@ do {
         try OpenAIModel(endpoint: $0, profile: .qwen, modelId: environment["SKYFALL_PLANNER_MODEL"],
             apiKey: environment["SKYFALL_PLANNER_API_KEY"], timeout: 120)
     } ?? (model as? OpenAIModel)
-    let watched = log.flatMap { log in planner.map { LoggedPlanner($0, log: log, whole: logging == "full") } }
     openAIModels.withLock { $0 = [model as? OpenAIModel, planner as? OpenAIModel].compactMap { $0 } }
+    func lastConversation() -> Conversation {
+        continues ? conversationFile.flatMap { Conversation(file: $0, notOlderThan: 60) } ?? Conversation() : Conversation()
+    }
+    let isUsuallyApart = environment["SKYFALL_OWN_DESKTOP"] == "on"
+    if isEarly {
+        if !rules, let planner = planner as? OpenAIModel {
+            var last = lastConversation()
+            let agent = Agent(desktop: desktop, model: model, options: options, confirm: { _ in false }, log: { _ in })
+            // The first question to the model waits until this is through, and would have had to read the same.
+            Thread.detachNewThread(agent.prepare(planner, after: last))
+            // Kept with this desktop. If the request is for the other one, that starts afresh.
+            if last.move(asked: place, isUsuallyApart: isUsuallyApart) == .theirs { agent.lookEarly() }
+        }
+        begin()
+    }
+    let watched = log.flatMap { log in planner.map { LoggedPlanner($0, log: log, whole: logging == "full") } }
     var request = goal.joined(separator: " ")
-    var conversation = continues ? conversationFile.flatMap { Conversation(file: $0, notOlderThan: 60) } ?? Conversation() : Conversation()
+    var conversation = lastConversation()
     // Where it works. The other desktop stays the one where it asks.
     var own: OwnDesktop?, stage = desktop
     let desktopProgram = environment["SKYFALL_DESKTOP_PROGRAM"]
     if place == nil, desktopProgram != nil, !rules { place = (watched ?? planner).flatMap { Place.asked(for: request, planner: $0) } }
-    if conversation.move(asked: place, isUsuallyApart: environment["SKYFALL_OWN_DESKTOP"] == "on") == .own {
-        guard let desktopProgram else { fail("I have no desktop of my own here: SKYFALL_DESKTOP_PROGRAM is not set.") }
-        do { own = try OwnDesktop(program: desktopProgram) } catch { fail("My own desktop did not start, so nothing was done. \(error)") }
+    if conversation.move(asked: place, isUsuallyApart: isUsuallyApart) == .own {
+        guard let desktopProgram else { fail("I have no workspace of my own here: SKYFALL_DESKTOP_PROGRAM is not set.") }
+        do { own = try OwnDesktop(program: desktopProgram) } catch { fail("My own workspace did not start, so I did nothing.\n\(error)") }
     }
     if let own {
-        log?.write("on my own desktop")
+        log?.write("on my own workspace")
         // Nobody asks through these from here on.
         if bar != nil { tools.close(); reader.close() }
         tools = try MCPClient(command: environment["SKYFALL_COMPUTER_USE"] ?? "computer-use-linux", environment: own.environment)
@@ -289,15 +311,14 @@ do {
         guard !words.isEmpty else { break }
         request = words.joined(separator: "\n")
     }
+    var left: [String] = []
     if let own {
         if case .stopped = outcome, own.windows() == nil {
-            outcome = .stopped("My own desktop has ended, and with it the windows there.")
+            outcome = .stopped("My workspace was closed, and with it the windows there.")
         }
         own.closeIfEmpty()
-        if let left = own.windows(), !left.isEmpty {
-            let text = "Still open on my own desktop: \(left.joined(separator: ", "))"
-            if let bar { bar.send("note", [("text", .string(text))]) } else { say(text) }
-        }
+        left = own.windows() ?? []
+        if bar == nil, !left.isEmpty { say("Still open on my workspace: \(left.joined(separator: ", "))") }
     }
     func learnQuirks() {
         guard let memory, let planner = watched ?? planner else { return }
@@ -318,7 +339,7 @@ do {
         log?.write("\(how): \(text)")
         // The next request need not wait for the rest.
         flock(lock, LOCK_UN)
-        bar.send("end", [("how", .string(how)), ("text", .string(text))])
+        bar.send("end", [("how", .string(how)), ("text", .string(text)), ("left", .array(left.map { .string($0) }))])
         learnQuirks()
         _exit(0)
     } else {

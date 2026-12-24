@@ -99,7 +99,8 @@ struct Proposal: Equatable {
 }
 
 enum PlannerPrompt {
-    static func system(terminal: Bool, sees: Bool) -> String {
+    /// All that is the same for every request, so that the server need not read it again: it keeps what it knows up to here.
+    static func system(terminal: Bool, sees: Bool, apps: [String]) -> String {
         rules + (sees ? """
 
             - One more action, "see": the next step comes with a picture of the screen. For what a list can't tell: images, \
@@ -112,6 +113,7 @@ enum PlannerPrompt {
             comes next, goes last. Never use sudo. A script that changes a file of the person's keeps all else in it, its looks \
             too, and writes a new file first, which takes the place of the old one only once it is right.
             """ : "\n- Terminals are off limits.")
+            + "\n\nInstalled apps: \(apps.joined(separator: ", "))"
     }
 
     private static let rules = """
@@ -283,9 +285,7 @@ enum PlannerPrompt {
     }
 
     /// How the conversation starts.
-    static func opening(goal: String, apps: [String]) -> String {
-        "Goal: \(goal)\n\nInstalled apps: \(apps.joined(separator: ", "))"
-    }
+    static func opening(goal: String) -> String { "Goal: \(goal)" }
 
     /// How it goes on when a request is done.
     static func next(goal: String) -> String {

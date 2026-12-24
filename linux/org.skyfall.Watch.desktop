@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Skyfall’s workspace
+Comment=Watch Skyfall work, or take over
+Exec=skyfall desktop watch
+Icon=skyfall
+NoDisplay=true
