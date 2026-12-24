@@ -446,9 +446,9 @@ struct OpenAgentTests {
         #expect(PlannerPrompt.opening(goal: "x").contains(PlannerPrompt.around()) && PlannerPrompt.next(goal: "x").contains(PlannerPrompt.around()))
     }
 
-    @Test("A place that has booking or registering in its name is no commitment")
+    @Test("A place that has booking in its name is no commitment")
     func placesAreNotCommitments() {
-        for (role, label) in [("button", "Address Book"), ("link", "Book reviews"), ("button", "Notebook")] {
+        for (role, label) in [("button", "Address Book"), ("button", "Register"), ("link", "Book reviews"), ("button", "Notebook")] {
             let tools = FakeTools([control(1, role, label)]), person = Person()
             _ = run(ScriptedPlanner([step("click", id: 0, target: label)]), tools, picks: nil, person: person)
             #expect(person.asked.isEmpty, "\(label)")

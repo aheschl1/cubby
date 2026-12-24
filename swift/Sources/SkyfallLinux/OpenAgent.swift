@@ -735,8 +735,8 @@ extension Agent {
         "move to trash", "permanently", "install", "restart", "reboot", "shut down", "power off", "suspend", "share",
         "replace", "wipe", "clear", "revoke", "deactivate", "unsubscribe", "donate", "subscribe", "upload", "call",
     ]
-    /// Buttons that start with these commit the person. Elsewhere the same words are things: an address book, the rent.
-    private static let commits: Set<String> = ["book", "reserve", "rent", "bid", "hire", "enroll", "enrol", "register"]
+    /// Buttons that start with these commit the person. Elsewhere the same words are things: an address book, a bid that someone made.
+    private static let commits: Set<String> = ["book", "reserve", "bid"]
     private static func commits(_ element: Element) -> Bool {
         element.role == "AXButton" && words(element.label).first.map(commits.contains) == true
     }
