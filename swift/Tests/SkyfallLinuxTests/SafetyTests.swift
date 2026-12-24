@@ -15,6 +15,8 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
     var window = (id: 1, pid: 999_999, app: "org.example.Shop.desktop", title: "Shop")
     var hasWindow = true
     /// Whether the tool server can see windows at all.
+    /// What the helper says about there being no list.
+    var trouble = ""
     var backend = "gnome-shell-extension"
     var others: [(id: Int, pid: Int, app: String)] = []
     /// What the shell shows, or the error of a screen that was not read whole.
@@ -66,7 +68,7 @@ final class FakeTools: ToolServer, TreeReader, @unchecked Sendable {
         case "focused_window":
             return .object([("focused_window", json(window.id, window.pid, window.app, window.title))])
         case "list_windows":
-            return .object([("backend", .string(backend)), ("windows", .array(
+            return .object([("backend", .string(backend)), ("error", .string(trouble)), ("windows", .array(
                 [json(window.id, window.pid, window.app, window.title)] + others.map { json($0.id, $0.pid, $0.app, "") }
             ))])
         default:

@@ -163,6 +163,7 @@ do {
     let reader = try ScreenReader()
     defer { reader.close() }
     let desktop = LinuxDesktop(tools: tools, reader: reader, keyboard: options.keyboard)
+    desktop.bar = bar
     Desktops.current = desktop
     // Before anything slow, while the terminal is still in front.
     if bar == nil, isatty(0) == 1 {

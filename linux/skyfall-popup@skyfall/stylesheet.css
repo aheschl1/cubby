@@ -1,67 +1,118 @@
-/* The pill's colours. Sizes in pt and em, so that they follow "Large Text". */
+/* Shapes, and the colours for dark. stylesheet-light.css has those for light.
+   Sizes in em and pt, so that they follow "Large Text". */
+.skyfall-popup, .skyfall-pill {
+  border: 1px solid #55506b;
+  background-color: #1d1b26;
+  color: #f6f5fa;
+  font-size: 11pt;
+}
 .skyfall-popup {
-  width: 36.9em; /* with padding and border 560px, as wide as the pill */
-  max-width: 36.9em;
-  padding: 1.15em 1.5em 1.3em;
-  spacing: 0.75em;
-  border-radius: 24px;
-  border: 1px solid #5a6072;
-  background-color: #14171e;
-  color: #f6f7fa;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  font-size: 10.5pt;
-}
-.skyfall-popup-who { color: #a99cff; font-size: 0.9em; font-weight: 600; }
-.skyfall-popup-question { font-size: 1.3em; font-weight: 700; }
-.skyfall-popup-scroll { max-height: 17em; }
-.skyfall-popup-details { spacing: 0.5em; }
-.skyfall-popup-detail { color: #c9ccd6; }
-.skyfall-popup-entry {
-  padding: 0.7em 0.9em;
-  border-radius: 12px;
-  border: 1px solid #7d8498;
-  background-color: #0b0d12;
-  color: #f6f7fa;
-  caret-color: #f6f7fa;
-}
-.skyfall-popup-entry:focus { border: 2px solid #9b8cff; }
-.skyfall-popup-buttons { spacing: 0.85em; margin-top: 0.35em; }
-.skyfall-popup-button { padding: 0.85em 0.6em; border-radius: 14px; font-weight: 700; }
-.skyfall-popup-button-content { spacing: 0.8em; }
-.skyfall-popup-keys { font-size: 0.85em; font-weight: 400; }
-.skyfall-popup-button.no { background-color: #343946; color: #f6f7fa; }
-.skyfall-popup-button.no:hover { background-color: #454b5b; }
-.skyfall-popup-button.yes { background-color: #9b8cff; color: #14171e; }
-.skyfall-popup-button.yes:hover { background-color: #b3a8ff; }
-
-/* The bar */
-.skyfall-bar-top { spacing: 0.3em; }
-.skyfall-bar-small { padding: 0.45em; border-radius: 99px; color: #c9ccd6; }
-.skyfall-bar-small:hover { background-color: #343946; color: #f6f7fa; }
-.skyfall-bar-scroll { max-height: 26em; }
-.skyfall-bar-talk { spacing: 0.55em; padding-right: 0.8em; }
-.skyfall-bar-row { spacing: 0.5em; }
-.skyfall-bar-you { font-weight: 700; padding-top: 0.5em; }
-.skyfall-bar-you:first-child { padding-top: 0; }
-.skyfall-bar-step { color: #aeb3c2; font-size: 0.93em; }
-.skyfall-bar-note { color: #8d93a5; font-size: 0.93em; font-style: italic; }
-.skyfall-bar-answer { font-size: 1.08em; }
-.skyfall-bar-failed { font-size: 1.08em; color: #ffb4a8; }
-.skyfall-pill {
-  width: 34em;
-  padding: 0.45em 0.6em 0.45em 1.2em;
+  width: 35em;
+  max-width: 35em;
+  padding: 0.9em 1em 0.8em;
   spacing: 0.7em;
+  border-radius: 22px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+}
+.skyfall-pill {
+  width: 28em;
+  padding: 0.3em 0.35em 0.3em 0.75em;
+  spacing: 0.6em;
   border-radius: 99px;
-  border: 1px solid #5a6072;
-  background-color: #14171e;
-  color: #f6f7fa;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  font-size: 10.5pt;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
 }
 .skyfall-pill:hover { border-color: #9b8cff; }
-.skyfall-pill-now { color: #e4e6ee; }
-.skyfall-pill-stop { padding: 0.4em 1.1em; border-radius: 99px; background-color: #343946; font-weight: 700; }
-.skyfall-pill-stop:hover { background-color: #454b5b; }
-.skyfall-popup-entry StLabel.hint-text { color: #9aa0b2; }
-.skyfall-bar-hint { color: #a99cff; font-size: 0.93em; }
-.skyfall-bar-small:checked { background-color: #9b8cff; color: #14171e; }
+
+/* The marks: violet while something goes on. */
+.skyfall-mark { icon-size: 1.2em; color: #a99cff; }
+.skyfall-mark.done { color: #7fd6a2; }
+.skyfall-mark.stopped { color: #b6b1c6; }
+.skyfall-mark.failed { color: #ffb0a3; }
+.skyfall-mark.asking, .skyfall-mark.held { color: #ffcf70; }
+/* In the panel at the top, which is always dark. */
+#panel .panel-button .skyfall-status.working, #panel .panel-button .skyfall-status.listening { color: #b9aeff !important; }
+#panel .panel-button .skyfall-status.asking { color: #ffcf70 !important; }
+#panel .panel-button .skyfall-status.failed { color: #ffb0a3 !important; }
+
+.skyfall-top { spacing: 0.45em; min-height: 2.1em; padding-left: 0.2em; }
+.skyfall-title { font-weight: 700; }
+.skyfall-meta { color: #b6b1c6; font-size: 0.9em; font-feature-settings: "tnum"; }
+
+.skyfall-button { padding: 0.35em; border: 2px solid transparent; border-radius: 99px; color: #d9d6e4; }
+.skyfall-button.named { padding: 0.2em 0.75em 0.2em 0.55em; background-color: #383447; color: #f6f5fa; font-weight: 700; }
+.skyfall-button.copy { padding: 0.1em; }
+.skyfall-button:hover { background-color: #4a455d; color: #f6f5fa; }
+.skyfall-button:focus, .skyfall-fold:focus, .skyfall-example:focus { border-color: #a99cff; }
+.skyfall-button:checked, .skyfall-button.send { background-color: #9b8cff; color: #16131f; }
+.skyfall-button.send:hover { background-color: #b3a8ff; color: #16131f; }
+.skyfall-button-content { spacing: 0.35em; }
+.skyfall-button-icon { icon-size: 1.1em; }
+
+/* The first time, and after "New" */
+.skyfall-welcome { spacing: 0.45em; padding: 0.2em 0.2em 0.3em; }
+.skyfall-welcome-title { font-size: 1.35em; font-weight: 700; }
+.skyfall-welcome-text { color: #c9c5d6; padding-bottom: 0.2em; }
+.skyfall-example { padding: 0.45em 0.9em; border-radius: 99px; border: 2px solid #4a455d; color: #d8d2ff; }
+.skyfall-example:hover { background-color: #383447; }
+
+/* The conversation: what the person said is in a bubble at the end side. */
+.skyfall-scroll { -st-vfade-offset: 1.6em; }
+.skyfall-talk { spacing: 0.7em; padding: 0 0.7em 0 0.2em; }
+.skyfall-talk:rtl { padding: 0 0.2em 0 0.7em; }
+.skyfall-you { margin-left: 5em; padding: 0.5em 0.85em; border-radius: 16px; background-color: #3b3463; }
+.skyfall-you:rtl { margin-left: 0; margin-right: 5em; }
+.skyfall-row { spacing: 0.55em; }
+.skyfall-steps { spacing: 0.3em; }
+.skyfall-row.step, .skyfall-row.note, .skyfall-row.asked { color: #b6b1c6; font-size: 0.93em; }
+.skyfall-row.step.now, .skyfall-row.note.now { color: #f6f5fa; }
+.skyfall-number { width: 1.5em; text-align: right; color: #a99cff; font-feature-settings: "tnum"; }
+.skyfall-number:rtl { text-align: left; }
+.skyfall-said { font-weight: 700; color: #f6f5fa; }
+.skyfall-fold { padding: 0.1em 0.6em 0.1em 0.25em; border: 2px solid transparent; border-radius: 99px; color: #b6b1c6; font-size: 0.93em; }
+.skyfall-fold:hover { background-color: #383447; color: #f6f5fa; }
+.skyfall-failed { color: #ffb0a3; }
+
+/* The field: one ring, ours. The theme draws another one inside it. */
+.skyfall-field {
+  padding: 0.2em 0.25em;
+  spacing: 0.15em;
+  border-radius: 15px;
+  border: 1px solid #837d9b;
+  background-color: #12101a;
+}
+.skyfall-field:focus { border-color: #a99cff; box-shadow: inset 0 0 0 1px #a99cff; }
+.skyfall-popup-entry, .skyfall-popup-entry:hover, .skyfall-popup-entry:focus, .skyfall-popup-entry:insensitive {
+  padding: 0.45em 0.6em;
+  border: none;
+  background-color: transparent;
+  box-shadow: none !important;
+  color: #f6f5fa;
+  caret-color: #a99cff;
+  selection-background-color: #5a4fa0;
+  selected-color: #ffffff;
+}
+.skyfall-popup-entry StLabel.hint-text { color: #aaa5bb; }
+.skyfall-hint { spacing: 0.6em; padding: 0 0.3em; color: #b6b1c6; font-size: 0.87em; }
+.skyfall-meter { height: 1.3em; spacing: 2px; }
+.skyfall-meter-bar { width: 3px; border-radius: 2px; background-color: #a99cff; }
+
+/* The question */
+.skyfall-popup-question { font-size: 1.3em; font-weight: 700; padding: 0 0.15em; }
+.skyfall-popup-scroll { max-height: 17em; border-radius: 12px; background-color: #2a2735; }
+.skyfall-popup-details { spacing: 0.35em; padding: 0.7em 0.9em; }
+.skyfall-popup-detail { color: #dcd9e6; }
+.skyfall-popup-buttons { spacing: 0.7em; }
+.skyfall-popup-button { padding: 0.75em 0.6em; border-radius: 14px; font-weight: 700; }
+.skyfall-popup-button-content { spacing: 0.7em; }
+.skyfall-popup-keys { font-size: 0.85em; font-weight: 400; }
+.skyfall-popup-button.no { background-color: #383447; color: #f6f5fa; }
+.skyfall-popup-button.no:hover { background-color: #4a455d; }
+.skyfall-popup-button.yes { background-color: #9b8cff; color: #16131f; }
+.skyfall-popup-button.yes:hover { background-color: #b3a8ff; }
+
+.skyfall-menu-keys { padding-left: 2em; font-size: 0.9em; opacity: 0.8; }
+
+/* More contrast */
+.skyfall-popup.contrast, .skyfall-pill.contrast { border: 2px solid #ffffff; background-color: #000000; color: #ffffff; }
+.contrast .skyfall-meta, .contrast .skyfall-hint, .contrast .skyfall-row, .contrast .skyfall-welcome-text { color: #ffffff; }
+.contrast .skyfall-field { border: 2px solid #ffffff; background-color: #000000; }

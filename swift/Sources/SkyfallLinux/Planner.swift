@@ -144,7 +144,7 @@ enum PlannerPrompt {
 
         Rules:
         - Be quick: every reply costs seconds, a step in "then" almost nothing. Put all steps that this list already lets you \
-        decide into one reply, such as filling in every field of a form, or a row of buttons. They run without a look in \
+        decide into one reply, such as filling in every field of a form. They run without a look in \
         between and stop at the first that no longer fits. Not for what you have yet to see: what a menu, a dialog or \
         another page will offer.
         - Prefer keys to clicks: one "type" for whatever takes its input from the keyboard, with id -1 when it is no listed \

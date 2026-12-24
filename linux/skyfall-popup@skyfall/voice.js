@@ -54,11 +54,11 @@ export class Voice {
 // Said alone these end something. A yes to a risky step is never spoken: it
 // may come from a video, or be another word misheard.
 export function isNo(text) {
-    return /^(no|nope|stop|cancel|don't|do not|stop it|no stop)$/.test(plain(text));
+    return /^(no|nope|stop|cancel|don't|do not|stop it|no stop|stop that|cancel that)$/.test(plain(text));
 }
 
 export function isStop(text) {
-    return /^(stop|cancel|stop it|no stop|stop stop|abort)$/.test(plain(text));
+    return /^(stop|cancel|stop it|no stop|stop stop|stop that|cancel that|abort)$/.test(plain(text));
 }
 
 export function isOneWord(text) { return !plain(text).includes(' '); }

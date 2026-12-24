@@ -46,7 +46,7 @@ public struct Conversation: Equatable, Sendable {
 public final class Inbox: @unchecked Sendable {
     private let state = NSCondition()
     private var words: [String] = []
-    private var isPaused = false, isActing = false
+    private var isPaused = false, isSending = false
     private let interrupt: @Sendable () -> Void
 
     /// `interrupt` cuts off whatever the run is waiting for.
@@ -57,11 +57,12 @@ public final class Inbox: @unchecked Sendable {
         interrupt()
     }
 
-    /// Returns once nothing is being clicked or typed any more.
+    /// Returns once the click or key under way is done; the next one of the
+    /// same step doesn't come any more.
     public func pause() {
         state.withLock {
             isPaused = true
-            while isActing { state.wait() }
+            while isSending { state.wait() }
         }
     }
 
@@ -76,11 +77,22 @@ public final class Inbox: @unchecked Sendable {
 
     /// Do it, unless the person wants something first: nil then.
     func act<T>(_ action: () throws -> T) rethrows -> T? {
-        guard state.withLock({ isActing = !isPaused && words.isEmpty; return isActing }) else { return nil }
-        defer { state.withLock { isActing = false; state.broadcast() } }
+        guard state.withLock({ !isPaused && words.isEmpty }) else { return nil }
+        return try action()
+    }
+
+    /// One click or some keys. The keys are the person's while they type.
+    func send<T>(_ action: () throws -> T) throws -> T {
+        guard state.withLock({ isSending = !isPaused; return isSending }) else {
+            throw Interrupted()
+        }
+        defer { state.withLock { isSending = false; state.broadcast() } }
         return try action()
     }
 }
+
+/// The person took the keyboard in the middle of a step.
+struct Interrupted: Error {}
 
 /// The bar at the top of the screen, spoken to in lines of JSON.
 public final class Bar: @unchecked Sendable {
@@ -89,7 +101,7 @@ public final class Bar: @unchecked Sendable {
     private let write: @Sendable (String) -> Void
     private var question = 0
     private var reply: (agreed: Bool, text: String)?
-    private var isAsking = false
+    private var isAsking = false, isCleared = false
 
     public init(inbox: Inbox, write: @escaping @Sendable (String) -> Void) { (self.inbox, self.write) = (inbox, write) }
 
@@ -111,9 +123,24 @@ public final class Bar: @unchecked Sendable {
             inbox.say(text)
             // Saying something else is not a yes.
             state.withLock { if isAsking { reply = (false, ""); state.broadcast() } }
+        } else if message.get("cleared") != nil {
+            state.withLock { isCleared = true; state.broadcast() }
         } else if let pause = message.get("pause")?.boolValue {
             if pause { inbox.pause(); send("paused") } else { inbox.resume() }
         }
+    }
+
+    /// It floats over the windows: let a click through to what is below, or
+    /// keep it out of a picture.
+    public func outOfTheWay<T>(for what: String, _ action: () throws -> T) rethrows -> T {
+        state.withLock { isCleared = false }
+        send("clear", [("what", .string(what))])
+        state.withLock {
+            let deadline = Date().addingTimeInterval(0.5)
+            while !isCleared, state.wait(until: deadline) {}
+        }
+        defer { send("clear", [("what", .string("no"))]) }
+        return try action()
     }
 
     /// Waits for the person, however long it takes.

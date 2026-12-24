@@ -40,6 +40,18 @@ extension Agent {
         return outcome
     }
 
+    /// Whether these clicks write something, such as a sum, on buttons for
+    /// single characters, although there is a field for it.
+    static func spells(_ clicks: [(kind: Proposal.Kind, id: Int?)], on screen: Screen) -> Bool {
+        let characters = clicks.prefix { click in
+            guard click.kind == .click, let id = click.id, screen.elements.indices.contains(id), screen.elements[id].role == "AXButton" else { return false }
+            return screen.elements[id].label.count == 1
+        }
+        return characters.count > 2 && screen.elements.contains {
+            ["AXTextField", "AXTextArea"].contains($0.role) && $0.enabled && $0.node?.isTerminal != true
+        }
+    }
+
     private func work(
         _ request: String, planner: any PlannerModel, after conversation: Conversation, inbox: Inbox,
         remember: (Conversation) -> Void, answer: (String) -> String?
@@ -61,6 +73,7 @@ extension Agent {
             var stumbled = false, asksToSee = false
             /// Think hard about the next step: at the start, and when it wants to finish.
             var ponders = options.careful, checked = !options.careful
+            var spelled = false
             if ponders { history.append(PlannerPrompt.beforeStart) }
             let sees = options.sight != .never
             var steps = 0, rejected = 0, failed = 0
@@ -78,7 +91,21 @@ extension Agent {
                 ([element.node?.ref ?? "", screen.title] + screen.elements.filter { isTextField($0.role) }.map { $0.node?.value ?? "" })
                     .joined(separator: "\u{1f}")
             }
+            /// Whether this is a text it typed in this conversation, to the letter.
+            func isOwn(_ text: String) -> Bool {
+                func bare(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                return past.contains { turn in
+                    guard let step = try? Proposal(json: turn.reply) else { return false }
+                    return ([step] + step.then).contains { $0.kind == .type && bare($0.text) == bare(text) }
+                }
+            }
             func isRisky(_ action: PlannedAction, _ step: Proposal, on screen: Screen) -> Bool {
+                if step.kind == .type, case .type(_, let field) = action, let old = field?.node?.value, isOwn(old) {
+                    // Nothing of the person's is lost.
+                    var step = step
+                    step.kind = .add
+                    return isRiskyStep(action, step, goal: goal, on: screen)
+                }
                 guard case .click(var element, let x, let y) = action, let seen = looks[moment(of: element, on: screen)] ?? nil
                 else { return isRiskyStep(action, step, goal: goal, on: screen) }
                 element.node?.isNameless = false
@@ -163,13 +190,14 @@ extension Agent {
                     keep(history)
                     let news = history.joined(separator: "\n")
                     let sight = options.sight == .always
-                        || sees && (asksToSee || stumbled || rejected > 0 || PlannerPrompt.saysLittle(screen))
+                        || sees && (asksToSee || stumbled || rejected > 0 || screen.windowId != 0 && PlannerPrompt.saysLittle(screen))
                     // Without a picture it still has the list.
                     let picture = sight ? try? desktop.screenshot().file : nil
                     defer { if let picture { try? FileManager.default.removeItem(at: picture) } }
                     asksToSee = false
                     let windows = try desktop.windowTitles()
                     var turn: OpenAIModel.Turn
+                    desktop.bar?.send("thinking")
                     do {
                         turn = try planner.plan(
                             system: PlannerPrompt.system(terminal: options.terminal, sees: sees), past: past,
@@ -201,6 +229,14 @@ extension Agent {
                         let id = next.id ?? -1
                         guard id < 0 || screen.elements.indices.contains(id) else { break }
                         queue.append((next, id < 0 ? nil : screen.elements[id]))
+                    }
+                    let clicks = [(step.kind, step.id)] + queue.map { ($0.step.kind, $0.step.id) }
+                    if !spelled, Self.spells(clicks, on: screen) {
+                        spelled = true
+                        queue = []
+                        history.append("NOT DONE: clicking single characters one by one, which is slow. This window takes them from the keyboard: put them all into one \"type\"")
+                        log("   not done: single characters are typed, not clicked")
+                        continue
                     }
                 }
 
@@ -385,6 +421,12 @@ extension Agent {
                     }
                 } catch let stop as HardStop {
                     throw stop
+                } catch is Interrupted {
+                    // No fault of the step.
+                    history.append("INTERRUPTED: \(done): the person began to type, so all, a part or nothing of it was done\(dropQueue())")
+                    inbox.waitWhilePaused()
+                    screen = try look()
+                    continue
                 } catch {
                     failed += 1
                     guard failed <= Self.maxFailed else { return .stopped("Too many steps failed, the last with: \(error)") }

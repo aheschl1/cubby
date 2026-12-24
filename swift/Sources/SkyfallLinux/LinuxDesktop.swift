@@ -77,6 +77,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     private var own: Int?
     /// That terminal has several windows, and any of them may be the one.
     private var isOneOfSeveral = false
+    /// What this program itself shows on the screen, for as long as it runs.
+    public var bar: Bar?
 
     /// The closures are what tests replace.
     public init(
@@ -141,6 +143,9 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 
     // MARK: Reading
 
+    /// No window at all, but for minimized ones.
+    var isEmpty: Bool { (try? windows())?.allSatisfy { $0.get("hidden")?.boolValue == true } ?? false }
+
     private func windows() throws -> [JSONValue] { try tools.call("list_windows", []).get("windows")?.arrayValue ?? [] }
 
     /// Throws while a password or permission prompt is open. The windows there
@@ -188,7 +193,9 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     /// The desktop with no window in front, as after login or in the overview.
     func readEmpty() throws -> Screen {
         // Not seeing any window is something else than there being none.
-        guard try tools.call("list_windows", []).get("backend")?.stringValue != "unavailable" else {
+        let list = try tools.call("list_windows", [])
+        guard list.get("backend")?.stringValue != "unavailable"
+            || list.get("error")?.stringValue?.contains("extension returned no windows") == true else {
             throw HardStop("I can't see any windows: the GNOME extension of computer-use-linux is not running. Log out and in again, then try once more.")
         }
         try requireNoPrompt(reader.read(pid: 0, title: "").dialogs)
@@ -210,6 +217,14 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
 
     /// Tool answers with `ok: false` did nothing, or cannot say.
     private func act(_ tool: String, _ arguments: [(String, JSONValue)]) throws {
+        guard let bar else { return try send(tool, arguments) }
+        try bar.inbox.send {
+            guard ["click", "scroll"].contains(tool) else { return try send(tool, arguments) }
+            try bar.outOfTheWay(for: "click") { try send(tool, arguments) }
+        }
+    }
+
+    private func send(_ tool: String, _ arguments: [(String, JSONValue)]) throws {
         var reply = try tools.call(tool, arguments)
         // The first text for an app without such a route: nothing was sent,
         // and the same call again goes through the keyboard.
@@ -379,7 +394,8 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     func screenshot() throws -> (file: URL, width: Double, height: Double) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("skyfall-\(UUID().uuidString).png")
         removeWhenStopped(file)
-        let reply = try tools.call("screenshot", [("screenshot_file_path", .string(file.path))])
+        func take() throws -> JSONValue { try tools.call("screenshot", [("screenshot_file_path", .string(file.path))]) }
+        let reply = try bar?.outOfTheWay(for: "picture", take) ?? take()
         if let width = reply.get("coordinate_width")?.doubleValue, let height = reply.get("coordinate_height")?.doubleValue,
             width > 0, height > 0 { return (file, width, height) }
         let size = try imagePixelSize(file)

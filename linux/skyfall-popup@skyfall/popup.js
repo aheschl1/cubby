@@ -10,7 +10,9 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {isPerson, label, shownKeys} from './common.js';
+import {
+    appear, field, followContrast, giveKeysBack, Hint, isBeside, isPerson, label, mark, shownKeys, takeKeys,
+} from './common.js';
 
 // Clicks and keys that were on their way when it appeared do not count.
 const ARM_MS = 500;
@@ -22,17 +24,24 @@ export class Popup {
     // `answered` is called once: (true, text), (false, text), or (null, '')
     // when the shell takes the question away. With `mayDiffer` the person can
     // write what to do instead, which is a no.
-    constructor(question, details, wantsText, answered, mayDiffer = false) {
+    constructor(question, details, wantsText, monitor, answered, mayDiffer = false) {
         this._answered = answered;
         this._grabs = new Map();
-        this._monitor = Main.layoutManager.focusMonitor ?? Main.layoutManager.primaryMonitor;
+        this._monitor = monitor ?? Main.layoutManager.focusMonitor ?? Main.layoutManager.primaryMonitor;
 
         // Not a dialog or alert: those roles mean a password prompt to Skyfall.
         this._panel = new St.BoxLayout({
             style_class: 'skyfall-popup', orientation: Clutter.Orientation.VERTICAL,
             reactive: true, accessible_role: Atk.Role.NOTIFICATION, accessible_name: question,
         });
-        this._panel.add_child(new St.Label({text: '●  Skyfall is asking', style_class: 'skyfall-popup-who'}));
+        followContrast(this._panel);
+        const top = new St.BoxLayout({style_class: 'skyfall-top'}), icon = new St.Icon({style_class: 'skyfall-mark'});
+        mark(icon, 'asking');
+        top.add_child(icon);
+        top.add_child(new St.Label({
+            text: wantsText ? 'Skyfall needs to know' : 'Skyfall asks you first',
+            style_class: 'skyfall-title', y_align: Clutter.ActorAlign.CENTER}));
+        this._panel.add_child(top);
         this._panel.add_child(label(question, 'skyfall-popup-question'));
         if (details.length) {
             const box = new St.BoxLayout({
@@ -55,10 +64,10 @@ export class Popup {
                 global.stage.set_key_focus(null);
                 return Clutter.EVENT_STOP;
             });
-            this._panel.add_child(this._entry);
+            this._panel.add_child(field(this._entry));
         }
-        this._hint = new St.Label({style_class: 'skyfall-bar-hint', visible: false});
-        this._panel.add_child(this._hint);
+        this._hint = new Hint();
+        this._panel.add_child(this._hint.actor);
         const row = new St.BoxLayout({style_class: 'skyfall-popup-buttons'});
         row.layout_manager.homogeneous = true;
         this._buttons = [
@@ -70,6 +79,11 @@ export class Popup {
 
         // Enter and Space never press a button, whatever has the focus.
         this._panel.connect('captured-event', (_panel, event) => {
+            if (event.type() === Clutter.EventType.BUTTON_PRESS && isBeside(this._panel, event)) {
+                giveKeysBack();
+                global.stage.set_key_focus(null);
+                return Clutter.EVENT_STOP;
+            }
             const isKey = [Clutter.EventType.KEY_PRESS, Clutter.EventType.KEY_RELEASE].includes(event.type());
             return isKey && !this._entry?.clutter_text.has_key_focus()
                 ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
@@ -93,8 +107,7 @@ export class Popup {
             [...this._buttons, this._entry].forEach(it => it?.set({reactive: true, opacity: 255}));
             return GLib.SOURCE_REMOVE;
         });
-        this._panel.opacity = 0;
-        this._panel.ease({opacity: 255, duration: 150, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        appear(this._panel);
     }
 
     get monitorIndex() { return this._monitor?.index ?? Main.layoutManager.primaryIndex; }
@@ -156,17 +169,22 @@ export class Popup {
     _yes() {
         const text = this._wantsText ? this._entry.text.trim() : '';
         if (this._wantsText && !text)
-            this._entry.grab_key_focus();
+            takeKeys(this._entry, this._panel);
         else
             this.close(true, text);
     }
 
     _no() { this.close(false); }
 
+    // Typing goes to what to do instead, not to the window below.
+    focus() {
+        if (this._entry)
+            takeKeys(this._entry, this._panel);
+    }
+
     // What is going on with the microphone.
-    tell(hint) {
-        this._hint.text = hint ?? '';
-        this._hint.visible = !!hint;
+    tell(hint, level = null) {
+        this._hint.set(hint, level);
         this._place();
     }
 
@@ -176,7 +194,7 @@ export class Popup {
             return;
         this._entry.text = text;
         if (isAll) {
-            this._entry.grab_key_focus();
+            this.focus();
             this.tell(this._wantsText ? 'Enter sends it' : 'Enter sends this instead of a yes. A yes has to be clicked, or Ctrl+Alt+Y');
         }
     }
@@ -188,6 +206,7 @@ export class Popup {
 
     // It is gone before the answer is: the next click may be right below it.
     close(agreed, text = '') {
+        giveKeysBack();
         if (!this._panel)
             return;
         if (this._armId)

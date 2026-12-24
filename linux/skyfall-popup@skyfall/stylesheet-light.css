@@ -1,0 +1,45 @@
+/* The colours for the light style. Shapes and dark: stylesheet.css. */
+@import url("stylesheet.css");
+.skyfall-popup, .skyfall-pill { border-color: #cfcadd; background-color: #ffffff; color: #211d2e; }
+.skyfall-popup { box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25); }
+.skyfall-pill { box-shadow: 0 3px 12px rgba(0, 0, 0, 0.25); }
+.skyfall-pill:hover { border-color: #6a55d9; }
+.skyfall-mark { color: #6a55d9; }
+.skyfall-mark.done { color: #1b7a43; }
+.skyfall-mark.stopped { color: #5f5a70; }
+.skyfall-mark.failed, .skyfall-failed { color: #b3261e; }
+.skyfall-mark.asking, .skyfall-mark.held { color: #965a00; }
+.skyfall-meta, .skyfall-hint, .skyfall-fold, .skyfall-welcome-text { color: #5f5a70; }
+.skyfall-button { color: #45405a; }
+.skyfall-button.named { background-color: #ebe8f3; color: #211d2e; }
+.skyfall-button:hover { background-color: #dcd7ea; color: #211d2e; }
+.skyfall-button:focus, .skyfall-fold:focus, .skyfall-example:focus { border-color: #6a55d9; }
+.skyfall-button:checked, .skyfall-button.send { background-color: #6a55d9; color: #ffffff; }
+.skyfall-button.send:hover { background-color: #5945c2; color: #ffffff; }
+.skyfall-example { border-color: #dcd7ea; color: #5240b5; }
+.skyfall-example:hover, .skyfall-fold:hover { background-color: #ebe8f3; color: #211d2e; }
+.skyfall-you { background-color: #e6e0ff; }
+.skyfall-row.step, .skyfall-row.note, .skyfall-row.asked { color: #5f5a70; }
+.skyfall-row.step.now, .skyfall-row.note.now, .skyfall-said { color: #211d2e; }
+.skyfall-number { color: #6a55d9; }
+.skyfall-field { border-color: #857f99; background-color: #f8f7fc; }
+.skyfall-field:focus { border-color: #6a55d9; box-shadow: inset 0 0 0 1px #6a55d9; }
+.skyfall-popup-entry, .skyfall-popup-entry:hover, .skyfall-popup-entry:focus, .skyfall-popup-entry:insensitive {
+  color: #211d2e;
+  caret-color: #6a55d9;
+  selection-background-color: #cfc5ff;
+  selected-color: #211d2e;
+}
+.skyfall-popup-entry StLabel.hint-text { color: #6a657b; }
+.skyfall-meter-bar { background-color: #6a55d9; }
+.skyfall-popup-scroll { background-color: #f3f1f9; }
+.skyfall-popup-detail { color: #3a3549; }
+.skyfall-popup-button.no { background-color: #e4e0ee; color: #211d2e; }
+.skyfall-popup-button.no:hover { background-color: #d5cfe4; }
+.skyfall-popup-button.yes { background-color: #6a55d9; color: #ffffff; }
+.skyfall-popup-button.yes:hover { background-color: #5945c2; }
+
+/* More contrast */
+.skyfall-popup.contrast, .skyfall-pill.contrast { border-color: #000000; background-color: #ffffff; color: #000000; }
+.contrast .skyfall-meta, .contrast .skyfall-hint, .contrast .skyfall-row, .contrast .skyfall-welcome-text { color: #000000; }
+.contrast .skyfall-field { border-color: #000000; background-color: #ffffff; }

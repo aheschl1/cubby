@@ -13,7 +13,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {Bar} from './bar.js';
-import {isPerson, onlyPerson, shownKeys} from './common.js';
+import {isPerson, mark, onlyPerson, shownKeys} from './common.js';
 import {Popup} from './popup.js';
 import * as Settings from './settings.js';
 
@@ -35,30 +35,31 @@ const XML = `
 </node>`;
 const SKYFALL = `${GLib.get_home_dir()}/.local/bin/skyfall`;
 const KEYS = [
-    {key: 'SKYFALL_BAR_KEYS', otherwise: 'ctrl+alt+space', name: 'Open the bar', act: bar => bar.toggle()},
+    {key: 'SKYFALL_BAR_KEYS', otherwise: 'ctrl+alt+space', name: 'Open', act: bar => bar.toggle()},
     {key: 'SKYFALL_LISTEN_KEYS', otherwise: 'alt+shift+s', name: 'Speak', act: bar => bar.listen()},
 ];
 
 const Indicator = GObject.registerClass(
 class SkyfallIndicator extends PanelMenu.Button {
-    _init(folder) {
+    _init() {
         super._init(0.5, 'Skyfall');
         // A click is for the bar, a right click for the menu.
         this._clickGesture.set_enabled(false);
-        this._folder = folder;
-        this._icon = new St.Icon({style_class: 'system-status-icon'});
+        this._icon = new St.Icon({style_class: 'skyfall-status'});
+        this._icon.add_style_class_name('system-status-icon');
         this.add_child(this._icon);
     }
 
     show_state(state) {
-        this._icon.gicon = Gio.icon_new_for_string(`${this._folder}/icons/skyfall-${state}-symbolic.svg`);
+        mark(this._icon, state);
+        this._icon.add_style_class_name('system-status-icon');
         this.accessible_name = `Skyfall, ${state}`;
     }
 });
 
 export default class SkyfallExtension extends Extension {
     enable() {
-        this._indicator = new Indicator(this.path);
+        this._indicator = new Indicator();
         this._bar = new Bar(state => this._indicator.show_state(state), () => this._indicator.menu.open());
         this._indicator.connect('captured-event', (_actor, event) => {
             if (event.type() !== Clutter.EventType.BUTTON_PRESS && event.type() !== Clutter.EventType.TOUCH_BEGIN)
@@ -125,10 +126,11 @@ export default class SkyfallExtension extends Extension {
                 Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action),
                     Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW);
             }
-            this._items[it.key].label.text = action ? `${it.name}: ${shownKeys(keys)}`
-                : keys ? `${it.name} (${shownKeys(keys)} is used by something else)` : `${it.name} (I don't know the keys “${wanted}”)`;
-            return {...it, action};
+            this._items[it.key].keys.text = action ? shownKeys(keys)
+                : keys ? `${shownKeys(keys)} is used by something else` : `I don't know the keys “${wanted}”`;
+            return {...it, action, shown: action ? shownKeys(keys) : null};
         });
+        this._bar.speakKeys = this._keys.find(it => it.key === 'SKYFALL_LISTEN_KEYS').shown;
     }
 
     _freeKeys() {
@@ -141,21 +143,33 @@ export default class SkyfallExtension extends Extension {
 
     _fillMenu() {
         const menu = this._indicator.menu;
-        this._items = Object.fromEntries(KEYS.map(it => [it.key, menu.addAction('', () => it.act(this._bar))]));
-        const stop = menu.addAction('Stop', () => this._bar.stop());
+        // What it does on the left, its keys on the right.
+        const add = (name, act, shown = '') => {
+            const item = menu.addAction(name, act), keys = new St.Label({
+                text: shown, style_class: 'skyfall-menu-keys', x_expand: true,
+                x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER});
+            item.add_child(keys);
+            return Object.assign(item, {keys});
+        };
+        const stop = add('Stop now', () => this._bar.stop(), 'Ctrl+Alt+Q');
+        this._items = Object.fromEntries(KEYS.map(it => [it.key, add(it.name, () => it.act(this._bar))]));
         const fresh = menu.addAction('New conversation', () => {
             this._bar.forget();
             this._bar.open();
         });
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const switches = [['Use terminals', 'SKYFALL_TERMINAL', 'on'], ['Careful mode (slower)', 'SKYFALL_CAREFUL', 'off']]
+        const switches = [['May use the terminal', 'SKYFALL_TERMINAL', 'on'], ['Careful mode (much slower)', 'SKYFALL_CAREFUL', 'off']]
             .map(([name, key, otherwise]) => {
                 const item = new PopupMenu.PopupSwitchMenuItem(name, false);
-                item.connect('toggled', (_item, on) => Settings.set(key, on ? 'on' : 'off'));
+                item.connect('toggled', (_item, on) => {
+                    // Also comes when the menu only shows how it is.
+                    if (on !== (Settings.get(key, otherwise) === 'on'))
+                        Settings.set(key, on ? 'on' : 'off');
+                });
                 menu.addMenuItem(item);
                 return () => item.setToggleState(Settings.get(key, otherwise) === 'on');
             });
-        menu.addAction('All settings', () => Gio.AppInfo.launch_default_for_uri(Settings.FILE.get_uri(), null));
+        menu.addAction('Edit all settings', () => Gio.AppInfo.launch_default_for_uri(Settings.FILE.get_uri(), null));
         const check = menu.addAction('Check the setup', () => this._bar.show('Check the setup', [SKYFALL, 'check']));
         menu.connect('open-state-changed', (_menu, open) => {
             if (!open)
@@ -181,7 +195,7 @@ export default class SkyfallExtension extends Extension {
         }
         let watch = 0;
         try {
-            const popup = new Popup(question, details, wantsText, (agreed, text) => {
+            const popup = new Popup(question, details, wantsText, null, (agreed, text) => {
                 this._popup = null;
                 if (watch)
                     Gio.bus_unwatch_name(watch);

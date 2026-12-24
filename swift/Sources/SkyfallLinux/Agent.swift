@@ -272,6 +272,8 @@ public final class Agent {
     func look() throws -> Screen {
         for _ in 0..<8 {
             do { return try desktop.read() } catch let stop as HardStop { throw stop } catch {
+                // Nothing can come to the front of an empty desktop by itself.
+                if desktop.isEmpty { break }
                 Thread.sleep(forTimeInterval: options.settle)
             }
         }
@@ -300,7 +302,12 @@ public final class Agent {
                 throw SkyfallError("Another app came to the front.")
             }
             // Nothing to see yet may only mean that it takes a moment.
-            let waiting = next.busy && Date() < loading || next.elements.isEmpty && Date() < patience || before?.content == next.content && Date() < patience
+            let isEmpty = next.windowId == 0
+            let waiting = next.busy && Date() < loading
+                || next.elements.isEmpty && !(isEmpty && before == nil) && Date() < patience
+                || before?.content == next.content && Date() < patience
+                // The first app on an empty desktop shows nothing until it is there.
+                || isEmpty && before?.windowId == 0 && Date() < patience.addingTimeInterval(2.5)
             if let last, last.windowId == next.windowId,
                 !waiting && last.state == next.state || Date() > deadline {
                 return next

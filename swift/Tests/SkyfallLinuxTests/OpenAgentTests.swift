@@ -406,6 +406,34 @@ struct OpenAgentTests {
         #expect(DesktopEntries.newWindowCommand(entry) == ["shell", "--new-window"] && DesktopEntries.newWindowCommand("[Desktop Entry]\nExec=a") == nil)
     }
 
+    @Test("It asks before writing over a text, but not over its own")
+    func ownText() {
+        guard case .object(let area) = control(1, "text", "Text", states: ["editable", "multi-line"], action: nil) else { return }
+        let tools = FakeTools([.object(area + [("text", .object([("content", .string("at ten"))]))])])
+        var before = Conversation()
+        for (said, questions) in [("at nine", 1), ("at ten", 0)] {
+            before.past = [OpenAIModel.Turn(user: "", reply: step("type", id: 0, text: said), reasoning: "")]
+            let person = Person()
+            let outcome = run(ScriptedPlanner([step("type", id: 0, text: "at eleven")]), tools, picks: nil, person: person, after: before)
+            #expect(person.asked.count == questions, "\(said): \(person.asked) \(tools.acted) \(outcome)")
+        }
+    }
+
+    @Test("A sum is typed, not clicked together")
+    func spells() {
+        func screen(_ field: JSONValue) -> Screen {
+            Screen(windowId: 1, pid: 1, appId: "", appName: "", title: "", elements: Roles.elements(
+                [field] + ["1", "2", "×", "Clear"].enumerated().map { control($0.offset + 2, "button", $0.element) }))
+        }
+        let sums = screen(control(1, "text box", "Sum", states: ["editable"], action: nil))
+        func clicks(_ labels: String...) -> [(kind: Proposal.Kind, id: Int?)] {
+            labels.map { label in (.click, sums.elements.firstIndex { $0.label == label }) }
+        }
+        #expect(Agent.spells(clicks("1", "2", "×", "1"), on: sums))
+        #expect(!Agent.spells(clicks("1", "2"), on: sums) && !Agent.spells(clicks("Clear", "1", "2", "1"), on: sums))
+        #expect(!Agent.spells(clicks("1", "2", "×"), on: screen(control(1, "label", "Sum", action: nil))))
+    }
+
     @Test("Not being able to see windows ends the run, an empty desktop does not")
     func blind() {
         let tools = FakeTools([])
@@ -414,6 +442,8 @@ struct OpenAgentTests {
         tools.backend = "unavailable"
         guard case .stopped(let why) = run(ScriptedPlanner([]), tools, picks: nil) else { return #expect(Bool(false)) }
         #expect(why.contains("GNOME extension"))
+        tools.trouble = "computer-use-linux GNOME Shell extension returned no windows; GNOME Shell Introspect failed: AccessDenied"
+        #expect(run(ScriptedPlanner([]), tools, picks: nil) == .answered("all done"))
     }
 
     @Test("A full terminal says that it shows only the end")

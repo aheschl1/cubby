@@ -144,3 +144,104 @@ struct MCPClientTests {
         #expect(throws: SkyfallError.self) { try client.call("x", []) }
     }
 }
+
+/// The reader's own D-Bus, held against GLib's and against a bus made up here.
+struct WireTests {
+    private func python(_ test: String) throws -> String {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-I", "-c", """
+            import functools, os, select, socket, struct, threading, time
+            from gi.repository import Gio, GLib
+            missed = []
+            \(ScreenReader.wire)
+            bus, far = socket.socketpair()
+            bus.setblocking(False)
+            def messages(data):
+                while data:
+                    size = Gio.DBusMessage.bytes_needed(data)
+                    yield Gio.DBusMessage.new_from_blob(data[:size], 0)
+                    data = data[size:]
+            def answer(message, body, serial=7):
+                reply = message.new_method_reply()
+                reply.set_body(GLib.Variant.new_tuple(*body))
+                reply.set_serial(serial)
+                return bytes(reply.to_blob(0))
+            at = (":1.5", "/org/a11y/atspi/accessible/12")
+            \(test)
+            """]
+        (process.standardOutput, process.standardError) = (output, output)
+        try process.run()
+        let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return said
+    }
+
+    @Test("GLib understands what is asked, and what GLib answers is understood")
+    func speaks() throws {
+        #expect(try python("""
+            bodies = [[GLib.Variant("au", [1, 2])], [GLib.Variant("s", "Größe")], [GLib.Variant("v", GLib.Variant("(so)", (":1.5", "/a/b")))],
+                      [GLib.Variant("a(so)", [(":1.5", "/a"), (":1.60", "/bcd")])], [GLib.Variant("(iiii)", (-3, 4, 500, 6))],
+                      [GLib.Variant("v", GLib.Variant("d", 0.5))], [GLib.Variant("a{ss}", {"valuetext": "Low", "x": ""})],
+                      [GLib.Variant("a(ua(so))", [(2, [(":1.5", "/l")]), (5, [])])], [GLib.Variant("as", [])], [GLib.Variant("b", True)], []]
+            asked = [None, strings("a.b", "Name"), number("i", 0, -1), number("u", 1)]
+            calls = [(at, "org.a11y.atspi.Text", "GetText", asked[i % 4]) for i in range(len(bodies))]
+            def serve():
+                got, data = [], b""
+                while len(got) < len(calls):
+                    data += far.recv(65536)
+                    got = list(messages(data))
+                for i, m in enumerate(got):
+                    args = m.get_body().unpack() if m.get_body() else ()
+                    if (m.get_destination(), m.get_path(), m.get_interface(), m.get_member()) != (*at, "org.a11y.atspi.Text", "GetText") \\
+                            or args != [(), ("a.b", "Name"), (0, -1), (1,)][i % 4]: print("asked wrongly", i, args)
+                # The last first, and in pieces.
+                data = b"".join(answer(m, b) for m, b in reversed(list(zip(got, bodies))))
+                for i in range(0, len(data), 13): far.sendall(data[i:i + 13])
+            threading.Thread(target=serve).start()
+            found = batch(calls)
+            for one_, body in zip(found, bodies):
+                if one_ != GLib.Variant.new_tuple(*body).unpack(): print("read wrongly", one_, body)
+            print("done", missed)
+            """) == "done []\n")
+    }
+
+    @Test("An app that does not answer is missed, and its late reply is nobody else's")
+    func waits() throws {
+        #expect(try python("""
+            def serve():
+                global late
+                asked = list(messages(far.recv(65536)))
+                late = answer(asked[1], [GLib.Variant("s", "late")])
+                error = asked[0].new_method_error_literal("org.x.Gone", "gone")
+                error.set_serial(9)
+                far.sendall(bytes(error.to_blob(0)))
+            threading.Thread(target=serve).start()
+            print(batch([(at, "a.b", "First", None), (at, "a.b", "Second", None)]), missed)
+            def again(): far.sendall(late + answer(next(messages(far.recv(65536))), [GLib.Variant("s", "mine")]))
+            threading.Thread(target=again).start()
+            print(batch([(at, "a.b", "Third", None)]))
+            """) == "[None, None] ['Second']\n[('mine',)]\n")
+    }
+
+    @Test("A bus that stops taking requests gets the rest of a message later")
+    func resumes() throws {
+        #expect(try python("""
+            many = [(at, "a.b", "Many", strings("x" * 900))] * 3000
+            batch(many)
+            print(len(missed), len(unsent) > 0)
+            count = 0
+            def serve():
+                data = b""
+                while True:
+                    data += far.recv(1 << 20)
+                    size = Gio.DBusMessage.bytes_needed(data) if len(data) >= 16 else 0
+                    while 16 <= size <= len(data):
+                        m, data = Gio.DBusMessage.new_from_blob(data[:size], 0), data[size:]
+                        if m.get_member() == "Last": far.sendall(answer(m, [GLib.Variant("i", 5)]))
+                        size = Gio.DBusMessage.bytes_needed(data) if len(data) >= 16 else 0
+            threading.Thread(target=serve, daemon=True).start()
+            print(batch([(at, "a.b", "Last", None)]))
+            """) == "3000 True\n[(5,)]\n")
+    }
+}
