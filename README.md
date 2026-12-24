@@ -22,8 +22,8 @@ Cubby, with local LLMs, can perform simple to moderatly difficult tasks on your 
 - Includes **safety and approval loops for important actions** BUT with unlimited desktop access, there will be ways a small LLM can screw up.
 - Has a simple **memory** system (txt file).
 
-**Muse glimmer (low reasoning) makes some mistakes, but is pretty solid. Verify complex tasks, or use another harness for knowledge work.
-**
+> Muse glimmer (low reasoning) makes some mistakes, but is pretty solid. Verify complex tasks, or use another harness for knowledge work.
+
 ## Install
 
 Ubuntu 26.04, GNOME on Wayland, x86-64.
