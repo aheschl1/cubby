@@ -3,8 +3,8 @@
 # they are started with an option. This gives them launchers of your own that carry it.
 #   readable-apps          make or renew them, and say which
 #   readable-apps --undo   take them away again
-D=${XDG_DATA_HOME:-$HOME/.local/share}/applications; MARK='X-Computa=readable'
-mkdir -p "$D"; grep -lsx "$MARK" "$D"/*.desktop | while read -r f; do rm -f "$f"; done
+D=${XDG_DATA_HOME:-$HOME/.local/share}/applications; MARK='X-Cubby=readable'  # X-Computa: from when it had that name
+mkdir -p "$D"; grep -lsx -e "$MARK" -e X-Computa=readable "$D"/*.desktop | while read -r f; do rm -f "$f"; done
 [ "${1:-}" = --undo ] && exit 0
 # VS Code and its kin change their editor when they think that a screen reader is there.
 skip='^(code|code-insiders|codium|cursor|windsurf)$'

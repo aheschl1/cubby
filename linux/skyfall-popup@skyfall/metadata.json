@@ -1,7 +1,7 @@
 {
   "uuid": "skyfall-popup@skyfall",
-  "name": "Computa",
-  "description": "The bar at the top of the screen: ask Computa for something, watch it, answer it.",
+  "name": "Cubby",
+  "description": "The bar at the top of the screen: ask Cubby for something, watch it, answer it.",
   "shell-version": ["50"],
   "version": 2
 }

@@ -89,7 +89,7 @@ public final class Memory {
     var entries: [Entry] { Array((lines() ?? []).compactMap(Entry.init).filter { !isStale($0) }.prefix(Self.maxEntries)) }
 
     private static let header = [
-        "# What Computa remembers, one thing per line. Change, add or delete lines as you like.",
+        "# What Cubby remembers, one thing per line. Change, add or delete lines as you like.",
         "# It uses the first \(maxEntries), up to \(maxLength) characters of each. What it learned by itself lapses after \(maxDays) days.",
     ]
 
@@ -179,7 +179,8 @@ public final class Memory {
     }
 
     /// Nobody but the person writes to the file, not in a terminal either.
-    static func isNamed(in text: String) -> Bool { text.contains(".config/skyfall/memory") }
+    /// Its old place counts as well: install.sh moves what is there.
+    static func isNamed(in text: String) -> Bool { [".config/cubby/memory", ".config/skyfall/memory"].contains { text.contains($0) } }
 
     // MARK: What happened
 

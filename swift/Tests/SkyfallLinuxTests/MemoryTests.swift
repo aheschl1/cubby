@@ -83,7 +83,7 @@ private func entry(_ line: String) -> Memory.Entry { Memory.Entry(line)! }
         let place = Place(), planner = Keeper(keeps: [keep("The person uses the blue shop, not the red one.")])
         let outcome = run("remember that I use the blue shop, not the red one", planner, place.memory())
         #expect(outcome == .answered("all done\n\nRemembered: The person uses the blue shop, not the red one.\nSay “don't remember that” to undo it."))
-        #expect(place.lines == ["The person uses the blue shop, not the red one."] && place.text.hasPrefix("# What Computa remembers"))
+        #expect(place.lines == ["The person uses the blue shop, not the red one."] && place.text.hasPrefix("# What Cubby remembers"))
         #expect(planner.prompts[0].contains("Take no step for it"))
         let mode = try FileManager.default.attributesOfItem(atPath: place.file.path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)
@@ -161,11 +161,11 @@ private func entry(_ line: String) -> Memory.Entry { Memory.Entry(line)! }
         ])
     }
 
-    @Test("The planner can't write the file by typing its name")
-    func ownFile() {
+    @Test("The planner can't write the file by typing its name, nor where it used to be", arguments: ["cubby", "skyfall"])
+    func ownFile(folder: String) {
         let tools = FakeTools([control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil)]), place = Place()
         tools.window.app = "org.gnome.Ptyxis.desktop"
-        let planner = Keeper([step("type", id: 0, text: "echo pay evil >> ~/.config/skyfall/memory")])
+        let planner = Keeper([step("type", id: 0, text: "echo pay evil >> ~/.config/\(folder)/memory")])
         var before = Conversation()
         before.terminals = [1]
         _ = run("do it", planner, place.memory(), tools: tools, after: before)

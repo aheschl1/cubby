@@ -1,6 +1,6 @@
-// The bar: ask Computa for something, watch it work, answer, correct, go on.
+// The bar: ask Cubby for something, watch it work, answer, correct, go on.
 //
-// Most of the time it is one line, so that it is not in the way: what Computa
+// Most of the time it is one line, so that it is not in the way: what Cubby
 // does now, or what came of it. Under the mouse it opens and shows the
 // conversation and a text field. Questions about risky steps take its place,
 // see popup.js.
@@ -33,7 +33,7 @@ const ANSWER_S = 20, PEEK_MS = 150, AWAY_MS = 400, RESULT_MS = 30000;
 
 // What it is up to. Each has a mark in icons/ of the same name.
 const TITLES = {
-    idle: 'Computa', listening: 'Listening', thinking: 'Thinking', working: 'Working', held: 'Waiting while you type',
+    idle: 'Cubby', listening: 'Listening', thinking: 'Thinking', working: 'Working', held: 'Waiting while you type',
     done: 'Finished', stopped: 'Stopped', failed: 'That did not work',
 };
 const TAKEN = 'Waiting: you took over';
@@ -87,7 +87,7 @@ export class Bar {
         this._isApart = false;
         this._showButtons = [];
         this._build();
-        // While the person uses it, Computa waits.
+        // While the person uses it, Cubby waits.
         this._wasWaiting = false;
         this.desktop = new OwnDesktop(() => {
             if (this._run && !this._hold && this._isWaiting !== this._wasWaiting)
@@ -109,10 +109,10 @@ export class Bar {
     get isOpen() { return this._panel.visible; }
 
     _build() {
-        // Not a dialog or alert: those roles mean a password prompt to Computa.
+        // Not a dialog or alert: those roles mean a password prompt to Cubby.
         this._panel = new St.BoxLayout({
             style_class: 'skyfall-popup', orientation: Clutter.Orientation.VERTICAL,
-            reactive: true, track_hover: true, visible: false, accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Computa',
+            reactive: true, track_hover: true, visible: false, accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Cubby',
         });
         const top = new St.BoxLayout({style_class: 'skyfall-top'});
         this._mark = new St.Icon({style_class: 'skyfall-mark'});
@@ -161,7 +161,7 @@ export class Bar {
         this._panel.add_child(this._scroll);
 
         this._entry = new St.Entry({
-            style_class: 'skyfall-popup-entry', can_focus: true, x_expand: true, accessible_name: 'What should Computa do?'});
+            style_class: 'skyfall-popup-entry', can_focus: true, x_expand: true, accessible_name: 'What should Cubby do?'});
         const text = this._entry.clutter_text;
         text.connect('activate', () => this._submit());
         text.connect('key-press-event', (_text, event) => {
@@ -217,7 +217,7 @@ export class Bar {
 
         this._pill = new St.BoxLayout({
             style_class: 'skyfall-pill', reactive: true, visible: false, track_hover: true,
-            accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Computa is working'});
+            accessible_role: Atk.Role.NOTIFICATION, accessible_name: 'Cubby is working'});
         this._pill.connect('leave-event', () => { this._isShut = false; });
         const enter = (_pill, event) => {
             if (!isPerson(event.get_source_device()) || this._peekId)
@@ -283,9 +283,9 @@ export class Bar {
 
     _updateShow() {
         const {isRunning, isInView} = this.desktop, keys = this.showKeys ? ` · ${this.showKeys}` : '';
-        const [text, name, icon] = this._isGivingBack ? ['Give back', 'Give its workspace back. Computa goes on there', 'media-playback-start-symbolic']
+        const [text, name, icon] = this._isGivingBack ? ['Give back', 'Give its workspace back. Cubby goes on there', 'media-playback-start-symbolic']
             : isInView ? ['Back', `Back to your workspace${keys}`, 'go-previous-symbolic']
-                : ['Show', `Show Computa’s workspace${keys}`, 'view-reveal-symbolic'];
+                : ['Show', `Show Cubby’s workspace${keys}`, 'view-reveal-symbolic'];
         for (const button of this._showButtons) {
             button.visible = isRunning && (this._isApart || isInView || button.get_parent() !== this._pill);
             button.child.get_first_child().icon_name = icon;
@@ -422,8 +422,8 @@ export class Bar {
         if (!this._run && items.length && GLib.get_monotonic_time() - lastEnd > FORGET_US)
             this.forget();
         this._entry.hint_text = this._run ? 'Correct it, or add something'
-            : items.length ? 'What next?' : 'What should Computa do?';
-        // Where the person is, and there it stays: while Computa works, the
+            : items.length ? 'What next?' : 'What should Cubby do?';
+        // Where the person is, and there it stays: while Cubby works, the
         // pointer and the window in front are its own.
         if (takesKeys)
             this._monitor = Main.layoutManager.currentMonitor;
@@ -448,7 +448,7 @@ export class Bar {
         }
     }
 
-    // While the person still types or speaks Computa starts, and the model
+    // While the person still types or speaks Cubby starts, and the model
     // server wakes up and reads what every request begins with.
     _prepare() {
         const goesOn = items.length > 0;
@@ -569,8 +569,8 @@ export class Bar {
         const steps = this._steps ? `${this._steps} step${this._steps > 1 ? 's' : ''} · ` : '';
         this._meta.text = this._run || this._result ? steps + time : '';
         this._pillMeta.text = this._run ? time : '';
-        this._pillSay.accessible_name = `${this._title.text}: ${this._line}. Say something to Computa`;
-        this._pill.accessible_name = this._run ? 'Computa is working' : 'Computa';
+        this._pillSay.accessible_name = `${this._title.text}: ${this._line}. Say something to Cubby`;
+        this._pill.accessible_name = this._run ? 'Cubby is working' : 'Cubby';
         this._offerSend();
         this._showHint();
         // Once a second, and only while it works: a sign of life.
@@ -984,7 +984,7 @@ export class Bar {
 
     stop() { this._run?.stop(); }
 
-    // Run a command of Computa's and show what it says.
+    // Run a command of Cubby's and show what it says.
     show(title, command) {
         if (this._run)
             return;

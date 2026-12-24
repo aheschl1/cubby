@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gets what Computa needs to understand speech: 0.7 GB, from the projects' own pages, checked before use.
+# Gets what Cubby needs to understand speech: 0.7 GB, from the projects' own pages, checked before use.
 set -eu
 V=$HOME/.local/lib/skyfall/voice; mkdir -p "$V"; cd "$V"
 fail() { echo "Voice is not installed: $*" >&2; exit 1; }
@@ -14,7 +14,7 @@ wheels='2995513aec4686ff2f47b50550a08455120543bf7093abdf69c0dc2aa13da901  sherpa
 085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698  sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl'
 get() { # NAME URL SUM
   sha256sum -c --status <<<"$3  $1" 2>/dev/null && return
-  echo "    $1"; curl -fL --progress-bar --retry 3 -C - -o "$1.part" "$2" || { rm -f "$1.part"; curl -fL --progress-bar --retry 3 -o "$1.part" "$2"; } || fail "$1 could not be downloaded. Run \"computa voice\" to try again."
+  echo "    $1"; curl -fL --progress-bar --retry 3 -C - -o "$1.part" "$2" || { rm -f "$1.part"; curl -fL --progress-bar --retry 3 -o "$1.part" "$2"; } || fail "$1 could not be downloaded. Run \"cubby voice\" to try again."
   sha256sum -c --status <<<"$3  $1.part" || { rm -f "$1.part"; fail "$1 is not the file it should be."; }
   mv "$1.part" "$1"; }
 while read -r sum name; do case $name in

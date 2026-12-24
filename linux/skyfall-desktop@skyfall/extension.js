@@ -1,4 +1,4 @@
-// In the GNOME Shell of Computa's own desktop, which nobody sits at (see
+// In the GNOME Shell of Cubby's own desktop, which nobody sits at (see
 // own-desktop): lets computer-use-linux press keys and move the pointer there
 // without a question. It answers as a portal backend on that desktop's private
 // bus, and its devices belong to this compositor alone, so none of it can
@@ -175,7 +175,7 @@ class Portal {
                 try {
                     allowed = await isHelper(session);
                 } catch (error) {
-                    logError(error, 'Computa');
+                    logError(error, 'Cubby');
                 }
                 if (allowed) {
                     const object = Gio.DBusExportedObject.wrapJSObject(SESSION, {version: 1, Close: () => this._close(session)});
@@ -336,7 +336,7 @@ class ServiceManager {
             if (isAsking || isUsed === !!cookie)
                 return GLib.SOURCE_CONTINUE;
             if (isUsed) {
-                session('Inhibit', new GLib.Variant('(susu)', ['Computa', 0, 'Windows are open on its workspace', 1]), reply => {
+                session('Inhibit', new GLib.Variant('(susu)', ['Cubby', 0, 'Windows are open on its workspace', 1]), reply => {
                     cookie = reply.deepUnpack()[0];
                 });
             } else {

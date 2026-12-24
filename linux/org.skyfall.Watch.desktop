@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Computa’s workspace
-Comment=Watch Computa work, or take over
-Exec=computa desktop watch
-Icon=computa
+Name=Cubby’s workspace
+Comment=Watch Cubby work, or take over
+Exec=cubby desktop watch
+Icon=cubby
 NoDisplay=true

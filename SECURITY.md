@@ -1,6 +1,6 @@
 # Security
 
-## Computa on Ubuntu
+## Cubby on Ubuntu
 
 - The text of the front window, your request and, when needed, a screenshot go to the model server you set, and nowhere else.
   On another computer it needs HTTPS and has to be named in `SKYFALL_ALLOWED_HOSTS`; redirects are refused.

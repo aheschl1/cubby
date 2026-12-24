@@ -1,37 +1,37 @@
 #!/bin/bash
-# computa open             open the bar at the top of the screen (also Ctrl+Alt+Space)
-# computa "request"        do it on this computer
-# computa --dry "request"  only say what the first step would be
-# computa screen           list what the front window offers
-# computa stop             stop a running request (also Ctrl+Alt+Q)
-# computa check            test the setup; presses Shift once, nothing else
-# computa voice            get what it needs to understand speech (0.7 GB)
-# computa desktop watch    show its own workspace, if it is open; "close" ends it
-# computa update           get the latest release and install it; "computa version" says which one this is
-# computa apps             make newly installed Chrome-like apps readable
+# cubby open             open the bar at the top of the screen (also Ctrl+Alt+Space)
+# cubby "request"        do it on this computer
+# cubby --dry "request"  only say what the first step would be
+# cubby screen           list what the front window offers
+# cubby stop             stop a running request (also Ctrl+Alt+Q)
+# cubby check            test the setup; presses Shift once, nothing else
+# cubby voice            get what it needs to understand speech (0.7 GB)
+# cubby desktop watch    show its own workspace, if it is open; "close" ends it
+# cubby update           get the latest release and install it; "cubby version" says which one this is
+# cubby apps             make newly installed Chrome-like apps readable
 # Any option of skyfall-linux may come before the request, such as --no-terminal.
 L=$HOME/.local/lib/skyfall
-set -a; . "$HOME/.config/skyfall/settings" || exit 1; set +a
+set -a; . "$HOME/.config/cubby/settings" || exit 1; set +a
 export SKYFALL_COMPUTER_USE=$L/computer-use-linux SKYFALL_DESKTOP_PROGRAM=$L/own-desktop COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1
 # The pause around each typed key, in microseconds. Letters missing? Try 5000.
 export COMPUTER_USE_LINUX_KEY_DELAY_US=${COMPUTER_USE_LINUX_KEY_DELAY_US:-2000}
 [ $# -gt 0 ] || { sed -n '2,12s/^# //p' "$0"; exit 1; }
-# In a request these are words like any other: computa update my notes
+# In a request these are words like any other: cubby update my notes
 case "$1" in update|version) [ $# = 1 ] || set -- --live --keyboard "$@";; esac
 case "$1" in
 open)
   gdbus call --session --dest org.gnome.Shell --object-path /org/skyfall/Popup --method org.skyfall.Popup.Open >/dev/null 2>&1 && exit
-  why="GNOME has not loaded Computa yet. Log out and in again."
+  why="GNOME has not loaded Cubby yet. Log out and in again."
   [ "$(gsettings get org.gnome.shell disable-user-extensions)" = true ] && why="GNOME has all extensions switched off, as it does after a crash or an upgrade. Switch them on in the Extensions app, or run install.sh again."
-  echo "$why"; [ -t 1 ] || zenity --error --title=Computa --no-markup --text="$why"; exit 1;;
+  echo "$why"; [ -t 1 ] || zenity --error --title=Cubby --no-markup --text="$why"; exit 1;;
 update|version)
   have=$(cat "$L/VERSION" 2>/dev/null || echo unknown); [ "$1" = update ] || { echo "$have"; exit; }
-  R=https://github.com/aheschl1/computa/releases/latest
+  R=https://github.com/aheschl1/cubby/releases/latest
   new=$(curl -fsSL -m 30 -o /dev/null -w '%{url_effective}' $R) && [[ "$new" = */tag/v* ]] || { echo "No release could be reached at $R" >&2; exit 1; }
   new=${new##*/v}; [ "$new" != "$have" ] || { echo "This is the latest version, $have."; exit; }
   T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; echo "$have -> $new"
-  for f in computa.tar.gz computa.tar.gz.sha256; do curl -fL --progress-bar -o "$T/$f" "${R%/latest}/download/v$new/$f" || exit 1; done
-  (cd "$T" && sha256sum --quiet -c computa.tar.gz.sha256 && tar xzf computa.tar.gz) && "$T/computa/install.sh"; exit;;
+  for f in cubby.tar.gz cubby.tar.gz.sha256; do curl -fL --progress-bar -o "$T/$f" "${R%/latest}/download/v$new/$f" || exit 1; done
+  (cd "$T" && sha256sum --quiet -c cubby.tar.gz.sha256 && tar xzf cubby.tar.gz) && "$T/cubby/install.sh"; exit;;
 desktop) shift; exec "$L/own-desktop" "$@";;
 apps) exec "$L/readable-apps";;
 voice) exec "$L/get-voice";;
@@ -49,14 +49,14 @@ check)
   elif grep -q 'Enabled: No' <<<"$info"; then why="it is switched off. Run: gnome-extensions enable $U"
   else why="GNOME says: $(sed -n 's/^ *\(State\|Error\): */\1 /p' <<<"$info" | tr '\n' ' ')"; fi
   say "GNOME extension" "$(yes busctl --user status dev.avifenesh.ComputerUseLinux.WindowControl)" "$why"
-  say "Computa's bar" "$(gdbus introspect --session --dest org.gnome.Shell --object-path /org/skyfall/Popup 2>/dev/null | grep -q 'Open(' && echo yes)" "GNOME has not loaded it yet. Log out and in again."
-  [ -f "$L/voice/python/done" ] && echo "ok       voice" || echo '-        voice is not installed. To get it: computa voice'
+  say "Cubby's bar" "$(gdbus introspect --session --dest org.gnome.Shell --object-path /org/skyfall/Popup 2>/dev/null | grep -q 'Open(' && echo yes)" "GNOME has not loaded it yet. Log out and in again."
+  [ -f "$L/voice/python/done" ] && echo "ok       voice" || echo '-        voice is not installed. To get it: cubby voice'
   m=$(curl -sS -m 10 "$SKYFALL_MODEL_ENDPOINT/models" 2>&1); say "model server" "$(grep -q '"data"' <<<"$m" && echo yes)" "is it running and reachable? (${m:0:120})"
   if [ $bad = 0 ]; then
     echo '...      keyboard: if GNOME asks, turn on "Allow Remote Interaction" and click Share'
     k=$(/usr/bin/python3 -I "$L/press-shift.py" "$L/computer-use-linux" 2>&1); say "keyboard" "$([ "$k" = ok ] && echo yes)" "${k:0:300}"
   fi
-  [ $bad = 0 ] && echo 'All good. Try: computa "open the calculator and work out 12 times 34"'
+  [ $bad = 0 ] && echo 'All good. Try: cubby "open the calculator and work out 12 times 34"'
   exit $bad;;
 --dry) shift; set -- "$@";;
 *) set -- --live --keyboard "$@";;

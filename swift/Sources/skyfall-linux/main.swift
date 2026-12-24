@@ -59,7 +59,7 @@ func helper(_ desktop: LinuxDesktop, _ command: [String], input: String = "", is
 
 /// A plain window with the question.
 func dialog(_ desktop: LinuxDesktop, _ arguments: [String]) -> (agreed: Bool, text: String)? {
-    helper(desktop, ["/usr/bin/zenity", "--title=Computa", "--width=460"] + arguments, isWindow: true)
+    helper(desktop, ["/usr/bin/zenity", "--title=Cubby", "--width=460"] + arguments, isWindow: true)
 }
 
 /// The question at the top of the screen, drawn by our GNOME extension. The
@@ -91,7 +91,7 @@ let popupProgram = """
 let environment = ProcessInfo.processInfo.environment
 /// In the session's own folder, which is memory: it is gone after logging out.
 let conversationFile = environment["XDG_RUNTIME_DIR"].map { URL(fileURLWithPath: "\($0)/skyfall-conversation.json") }
-let settingsFolder = environment["HOME"].map { URL(fileURLWithPath: "\($0)/.config/skyfall") }
+let settingsFolder = environment["HOME"].map { URL(fileURLWithPath: "\($0)/.config/cubby") }
 let lockPath = "\(environment["XDG_RUNTIME_DIR"] ?? "/tmp")/skyfall-linux.pid"
 /// What an interruption has to cut off.
 let openAIModels = Mutex<[OpenAIModel]>([])

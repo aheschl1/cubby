@@ -1,5 +1,5 @@
 #!/bin/bash
-# Computa's own desktop: a second GNOME Shell without a screen, on which it can work while the person works on theirs.
+# Cubby's own desktop: a second GNOME Shell without a screen, on which it can work while the person works on theirs.
 #   own-desktop start           start it unless it runs, and print its environment
 #   own-desktop close           ask its windows to close, and end it when they did; else say which are left
 #   own-desktop close --anyway  end it, whatever is unsaved
@@ -80,7 +80,7 @@ prepare() {
 	C
 
   # File dialogs are the usual ones, a window of Files. The other backend's have the same owner as its permission dialogs,
-  # which Computa leaves alone. Pointer and keyboard are our extension's, which asks nobody.
+  # which Cubby leaves alone. Pointer and keyboard are our extension's, which asks nobody.
   cp /usr/share/xdg-desktop-portal/portals/{gtk,gnome}.portal "$R/portals/"
   local ours=skyfall P=org.freedesktop.impl.portal
   printf '[portal]\nDBusName=%s.desktop.%s\nInterfaces=%s.RemoteDesktop;%s.ScreenCast\n' $P $ours $P $P > "$R/portals/$ours.portal"
@@ -146,7 +146,7 @@ start() {
     rm -rf "${SOCKETS[@]}" "${SOCKETS[0]}.lock" "$R"
     prepare
     # One unit: whatever ends it, by itself, by a crash or by logging out, ends all that runs in it.
-    systemd-run --user --quiet --collect --unit=$UNIT --description="Computa's own desktop" --service-type=notify -p NotifyAccess=all \
+    systemd-run --user --quiet --collect --unit=$UNIT --description="Cubby's own desktop" --service-type=notify -p NotifyAccess=all \
       -p TimeoutStartSec=30 -p TimeoutStopSec=5 -p PartOf=graphical-session.target -p ExecStop="-$(readlink -f "$0") goodbye" \
       -p ExecStopPost="$(readlink -f "$0") sweep" \
       -- /usr/bin/env "${theirX[@]}" "${inside[@]}" SKYFALL_DESKTOP_SIZE="${SKYFALL_DESKTOP_SIZE:-1440x900}" dbus-run-session --config-file="$R/bus.conf" -- "$(readlink -f "$0")" run

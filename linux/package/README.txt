@@ -1,15 +1,15 @@
-COMPUTA ON YOUR LAPTOP          needs Ubuntu 26.04, the normal Ubuntu (Wayland) session
+CUBBY ON YOUR LAPTOP          needs Ubuntu 26.04, the normal Ubuntu (Wayland) session
 
 Install
   1. ./install.sh               in a terminal on the laptop itself, without sudo
-     It offers to get speech recognition, a 0.7 GB download. Later: computa voice
+     It offers to get speech recognition, a 0.7 GB download. Later: cubby voice
   2. Log out and in again.
-  3. Start your model server. Right-click Computa's icon at the top right of the screen and
+  3. Start your model server. Right-click Cubby's icon at the top right of the screen and
      choose "Check the setup". GNOME asks once for permission: leave "Remember"
      ticked, turn on "Allow Remote Interaction", click Share.
 
 Use                             no terminal needed
-  Open it     Ctrl+Alt+Space, its icon at the top right, or Computa among your apps.
+  Open it     Ctrl+Alt+Space, its icon at the top right, or Cubby among your apps.
               Type what it should do and press Enter.
   Speak       Alt+Shift+S, then say it. A short pause sends it, or the same keys at
               once. The bar shows what it understood. Not right? Say "stop", or say
@@ -36,7 +36,7 @@ Use                             no terminal needed
   Settings    Right-click the icon: terminals, careful mode (much slower; not for
               sending, booking or buying yet), and all settings, such as the keys.
 
-  In a terminal: computa "open the calculator and work out 12 times 34". Also --dry,
+  In a terminal: cubby "open the calculator and work out 12 times 34". Also --dry,
   --no-terminal, --careful, and --continue to go on from the last request.
 
 Good to know
@@ -49,11 +49,11 @@ Good to know
   * Chrome, Discord and their like hide what is in them unless started with an
     option, so they get launchers of your own that carry it. Quit them completely
     once after installing and start them from their icons. They may use a bit more
-    power that way. New app? Run "computa apps". VS Code is left alone, since it
+    power that way. New app? Run "cubby apps". VS Code is left alone, since it
     changes its editor when it is read this way.
   * It types only into terminal windows it opened itself, and opens one when it needs
     commands. Yours it can read, but never type into.
-  * What it did is in ~/.config/skyfall/logs, one file for each request, the newest
+  * What it did is in ~/.config/cubby/logs, one file for each request, the newest
     200 ("Open the logs" in the menu). They hold what was asked and typed, stay on
     this computer, and only you can read them. SKYFALL_LOG=off switches them off,
     SKYFALL_LOG=full also keeps everything the model was shown.
@@ -65,12 +65,12 @@ Good to know
   * Letters missing in what it types? Raise the key pause in the settings file.
   * Tested with Firefox, LibreOffice, Files, Settings, Text Editor and Terminal.
   * Speech becomes text on this computer; no sound leaves it or is kept.
-  * Settings are in ~/.config/skyfall/settings.
+  * Settings are in ~/.config/cubby/settings.
 
-Update it: computa update
+Update it: cubby update
 Remove it: ./uninstall.sh
 
-Computa is built on Skyfall by Kamil Pyc (MIT). computer-use-linux 0.7.73 is by Avi Fenesh (MIT),
+Cubby is built on Skyfall by Kamil Pyc (MIT). computer-use-linux 0.7.73 is by Avi Fenesh (MIT),
 here with two changes: the pause between keys can be set, and it looks up which
 files a program has open only for what runs in a terminal, which is faster.
 Licences are in files/. Speech recognition: Parakeet TDT 0.6B v3 by NVIDIA (CC BY 4.0),

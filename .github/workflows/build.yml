@@ -39,7 +39,7 @@ jobs:
           apt-get install -y -q --no-install-recommends curl ca-certificates python3-gi gcc libc6-dev
       - name: Scripts
         run: |
-          for f in scripts/*.sh linux/package/*.sh linux/package/computa linux/package/get-voice; do bash -n "$f"; done
+          for f in scripts/*.sh linux/package/*.sh linux/package/cubby linux/package/get-voice; do bash -n "$f"; done
           python3 -m py_compile linux/*.py linux/package/*.py
 
       - name: Test
@@ -66,20 +66,20 @@ jobs:
 
       - name: Pack
         env:
-          COMPUTA_VERSION: ${{ steps.version.outputs.version }}
+          CUBBY_VERSION: ${{ steps.version.outputs.version }}
         run: |
           linux/package/build.sh
-          cd build/computa
+          cd build/cubby
           sha256sum --quiet -c SHA256SUMS
           ! ldd files/skyfall-linux files/computer-use-linux | grep 'not found'
-          cd .. && sha256sum computa.tar.gz | tee computa.tar.gz.sha256
+          cd .. && sha256sum cubby.tar.gz | tee cubby.tar.gz.sha256
 
       - uses: actions/upload-artifact@v4
         with:
-          name: computa
+          name: cubby
           path: |
-            build/computa.tar.gz
-            build/computa.tar.gz.sha256
+            build/cubby.tar.gz
+            build/cubby.tar.gz.sha256
           if-no-files-found: error
 
   release:
@@ -91,11 +91,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: computa
+          name: cubby
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          gh release create "v$VERSION" computa.tar.gz computa.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Computa $VERSION" --generate-notes --latest
+          gh release create "v$VERSION" cubby.tar.gz cubby.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Cubby $VERSION" --generate-notes --latest

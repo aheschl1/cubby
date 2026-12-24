@@ -1,6 +1,6 @@
 # Third-party notices
 
-Computa is MIT (see `LICENSE`). It is built on
+Cubby is MIT (see `LICENSE`). It is built on
 [Skyfall](https://github.com/PycKamil/skyfall) by Kamil Pyć, also MIT. What
 follows is by others, under licenses of their own.
 
@@ -16,7 +16,7 @@ follows is by others, under licenses of their own.
 The full texts for the Rust libraries and swift-crypto are collected at build
 time and installed as `~/.local/lib/skyfall/LICENSES-libraries`.
 
-## Downloaded by `computa voice`
+## Downloaded by `cubby voice`
 
 Not in the package. Fetched from the projects' own pages when you ask for it.
 

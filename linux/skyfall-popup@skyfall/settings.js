@@ -1,8 +1,8 @@
-// ~/.config/skyfall/settings: KEY=value lines that the command reads as well.
+// ~/.config/cubby/settings: KEY=value lines that the command reads as well.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-export const FILE = Gio.File.new_for_path(`${GLib.get_user_config_dir()}/skyfall/settings`);
+export const FILE = Gio.File.new_for_path(`${GLib.get_user_config_dir()}/cubby/settings`);
 // What it remembers between requests, for the person to read and change.
 export const MEMORY = FILE.get_parent().get_child('memory');
 

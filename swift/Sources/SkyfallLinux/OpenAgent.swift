@@ -448,7 +448,7 @@ extension Agent {
                 // A yes is for this window as it is.
                 let asked = "\(question)\u{1f}\(screen.windowId)\u{1f}\(screen.title)"
                 if risky, agreed[asked].map({ steps - $0 <= 2 }) != true {
-                    if unclear.contains(done) { hints.append("Computa tried this before and saw it fail, but it may have worked. Check before you say yes.") }
+                    if unclear.contains(done) { hints.append("Cubby tried this before and saw it fail, but it may have worked. Check before you say yes.") }
                     guard desktop.whileAsking({ confirm(self.question(action, step, on: screen, notes: hints)) }) else {
                         guard inbox.hasWords else { return .stopped("Not confirmed: \(done)") }
                         history.append("NOT DONE: \(done): the person did not agree to it")
@@ -600,13 +600,13 @@ extension Agent {
             if let row = element.context, row != element.label { more.append("Next to: \(quoted(row))") }
         case .clickPoint(_, _, let target):
             first = "Click \(quoted(target))"
-            more.append("Computa found it by looking at the screen.")
+            more.append("Cubby found it by looking at the screen.")
         case .type(let text, let field):
             if (field ?? screen.focused)?.node?.isTerminal == true, let recipient = Commands.recipient(text) {
                 first = "Run a command that sends something to \(quoted(recipient))"
                 more = ["Command: \(quoted(text, 1500))"]
             } else if (field ?? screen.focused)?.node?.isTerminal == true, let program = Commands.ends(text, since: began) {
-                first = "Run a command that ends \(program == "another program" ? "a program Computa may not have started" : quoted(program))"
+                first = "Run a command that ends \(program == "another program" ? "a program Cubby may not have started" : quoted(program))"
                 more = ["Command: \(quoted(text, 1500))"]
             } else if step.kind == .type, field?.node?.isTerminal != true, let old = field?.node?.value, !old.isEmpty {
                 first = "Replace the text"
