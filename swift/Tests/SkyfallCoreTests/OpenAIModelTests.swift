@@ -318,3 +318,26 @@ struct ModelBackendTests {
         }
     }
 }
+
+struct AllowedHostTests {
+    private let allowed: Set<String> = ["models.example.com"]
+
+    private func accepts(_ endpoint: String) -> Bool {
+        (try? localURL(endpoint: endpoint, suffix: "models", allowedHosts: allowed)) != nil
+    }
+
+    @Test func emptyByDefault() {
+        #expect(allowedModelHosts([:]).isEmpty && allowedModelHosts(["SKYFALL_ALLOWED_HOSTS": " , "]).isEmpty)
+        #expect(allowedModelHosts(["SKYFALL_ALLOWED_HOSTS": "a.example.com, B.example.com"]) == ["a.example.com", "b.example.com"])
+    }
+
+    @Test func exactNamesOverHTTPSOnly() {
+        #expect(accepts("https://models.example.com/v1"))
+        #expect(accepts("http://127.0.0.1:8080/v1"))
+        #expect(!accepts("http://models.example.com/v1"))
+        #expect(!accepts("https://x.models.example.com/v1"))
+        #expect(!accepts("https://models.example.com.evil.net/v1"))
+        #expect(!accepts("https://user@models.example.com/v1"))
+        #expect(!accepts("https://example.com/v1"))
+    }
+}

@@ -9,7 +9,7 @@ import FoundationNetworking
 //
 // Built for llama-server. A pick is the first reply token's probability over
 // the allowed answers, so the server has to return `top_logprobs`. The
-// endpoint is loopback only (`localURL`), redirects are refused, proxies are
+// endpoint is loopback, or a host this fork is told to allow; redirects are refused, proxies are
 // off, and a failed request is reported, never sent again.
 // ---------------------------------------------------------------------------
 
@@ -39,7 +39,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
         apiKey: String? = nil, timeout: Double = 120
     ) throws {
         // Reject a bad endpoint here, before anything is sent.
-        let models = try localURL(endpoint: endpoint, suffix: "models")
+        let models = try localURL(endpoint: endpoint, suffix: "models", allowedHosts: allowedModelHosts())
         self.endpoint = endpoint
         self.apiKey = apiKey
         self.timeout = timeout
@@ -282,7 +282,7 @@ public final class OpenAIModel: Model, @unchecked Sendable {
             ("reasoning_effort", .string("off")),
             ("chat_template_kwargs", .object([("enable_thinking", .bool(false))])),
         ])) + extra)
-        var request = Self.request(try localURL(endpoint: endpoint, suffix: "chat/completions"), apiKey: apiKey)
+        var request = Self.request(try localURL(endpoint: endpoint, suffix: "chat/completions", allowedHosts: allowedModelHosts()), apiKey: apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(JSON.stringify(body).utf8)

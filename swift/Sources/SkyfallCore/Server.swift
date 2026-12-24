@@ -8,13 +8,27 @@ import SkyfallLiteRT
 public let DEFAULT_ENDPOINT = "http://127.0.0.1:9379/v1"
 public let DEFAULT_SERVER_MODEL = "gemma4-e2b"
 
+/// Fork only: hosts besides loopback that a model server may be on. Exact
+/// names from `SKYFALL_ALLOWED_HOSTS`, separated by commas; empty by default.
+public func allowedModelHosts(
+    _ environment: [String: String] = ProcessInfo.processInfo.environment
+) -> Set<String> {
+    Set((environment["SKYFALL_ALLOWED_HOSTS"] ?? "").split(separator: ",").map {
+        $0.trimmingCharacters(in: .whitespaces).lowercased()
+    }.filter { !$0.isEmpty })
+}
+
 /// Build `{endpoint}/{suffix}`, rejecting non-loopback hosts and URLs with
-/// credentials, query, or fragment.
-public func localURL(endpoint: String, suffix: String) throws -> URL {
+/// credentials, query, or fragment. A host in `allowedHosts` needs HTTPS.
+public func localURL(endpoint: String, suffix: String, allowedHosts: Set<String> = []) throws -> URL {
     guard let url = URL(string: endpoint) else { throw SkyfallError("invalid endpoint URL") }
     guard let host = url.host else { throw SkyfallError("invalid endpoint URL") }
     let localHosts: Set<String> = ["127.0.0.1", "localhost", "::1", "[::1]"]
-    guard localHosts.contains(host) else {
+    if allowedHosts.contains(host.lowercased()), !localHosts.contains(host) {
+        guard url.scheme?.lowercased() == "https" else {
+            throw SkyfallError("a model server on another machine needs HTTPS")
+        }
+    } else if !localHosts.contains(host) {
         throw SkyfallError("Skyfall only connects to a local inference server (127.0.0.1, localhost, or ::1)")
     }
     guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
