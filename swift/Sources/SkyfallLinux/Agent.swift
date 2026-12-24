@@ -31,6 +31,10 @@ public struct AgentOptions: Sendable {
     /// How long a screen has to hold still, and how long to wait for that.
     public var settle = 0.25
     public var settleLimit = 4.0
+    /// Seconds for a window that does not answer, such as one at work on a large file.
+    public var answerLimit = 30.0
+    /// Where files that a command names are copied to before it runs.
+    public var copies: URL?
 
     public init() {}
 }
@@ -270,8 +274,14 @@ public final class Agent {
     /// The screen, with patience for a window that is just closing or loading.
     /// Prompts are never waited out.
     func look() throws -> Screen {
-        for _ in 0..<8 {
+        let began = Date()
+        var tries = 0, isStuck = false
+        while tries < 8 {
             do { return try desktop.read() } catch let stop as HardStop { throw stop } catch {
+                if "\(error)".contains(ScreenReader.unanswered), Date().timeIntervalSince(began) < options.answerLimit {
+                    if !isStuck { log("   a window does not answer, waiting for it") }
+                    isStuck = true
+                } else { tries += 1 }
                 // Nothing can come to the front of an empty desktop by itself.
                 if desktop.isEmpty { break }
                 Thread.sleep(forTimeInterval: options.settle)

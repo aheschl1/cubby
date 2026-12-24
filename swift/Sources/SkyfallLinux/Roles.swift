@@ -216,7 +216,7 @@ enum Roles {
                 if isField { live.value = atspi == "terminal" ? held ?? "" : String((held ?? "").prefix(maxValue)) }
                 live.isTerminal = atspi == "terminal"
                 if isPart, live.value?.isEmpty != false, let number = node.get("value")?.doubleValue, number != 0 { live.value = "\(Int(number))" }
-                live.keysOnly = isPart || node.get("keys_only")?.boolValue == true
+                live.keysOnly = isPart || atspi == "spin button" && inPage || node.get("keys_only")?.boolValue == true
                 if mapped == "AXPopUpButton" { live.value = node.get("selected")?.stringValue.map(cleaned) }
                 live.isNameless = nameless && mapped != "AXSlider"
                 if mapped == "AXSlider" {

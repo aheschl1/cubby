@@ -13,7 +13,11 @@ struct Names {
         return zip(words, words.dropFirst()).compactMap { first, second in
             // A comma or a stop after the first ends the name, and so does a sign before the second.
             guard first.last?.isLetter == true, second.first?.isUppercase == true else { return nil }
-            let first = first.drop { !$0.isLetter }, second = second.prefix { $0.isLetter || "-'’".contains($0) }
+            let first = first.drop { !$0.isLetter }
+            var second = second.prefix { $0.isLetter || "-'’".contains($0) }
+            // In quotes, or of a person: "Ada Park's".
+            if second.hasSuffix("'s") || second.hasSuffix("’s") { second = second.dropLast(2) }
+            while second.last?.isLetter == false { second.removeLast() }
             guard first.first?.isUppercase == true, first.count > 1, second.count > 1 else { return nil }
             return (String(first), String(second))
         }

@@ -684,6 +684,47 @@ struct OpenAgentTests {
         }
     }
 
+    @Test("A field that says yes and keeps what it had gets keys, too")
+    func fieldThatKeeps() {
+        let tools = FakeTools([control(1, "entry", "AM/PM", states: ["editable", "focusable"], action: nil)]), good = tools.reply
+        tools.reply = .object([("ok", .bool(false)), ("message", .string("EditableText returned success, but the resulting contents did not match the requested value."))])
+        tools.onAct = { tools, tool in if tool == "set_value" { tools.calls.append(("refused", .null)) } else { tools.reply = good } }
+        _ = run(ScriptedPlanner([step("type", id: 0, text: "PM")]), tools, picks: nil)
+        #expect(tools.acted == ["set_value", "press_key", "type_text"])
+        // A number field of a page takes nothing but keys; one of an app does.
+        let number = control(2, "spin button", "Rooms", parent: 1, states: ["editable", "focusable"], action: nil)
+        #expect(Roles.elements([control(1, "document web", "Page", action: nil), number], keyboard: true).last?.node?.keysOnly == true)
+        #expect(Roles.elements([control(1, "panel", "Size", action: nil), number], keyboard: true).last?.node?.keysOnly == false)
+    }
+
+    @Test("The planner hears when a command still runs", arguments: [("tester@vm:~$ ", false), ("Overwrite? [y/n] ", true), ("Loading", true)])
+    func stillRuns(last: String, runs: Bool) {
+        func terminal(_ text: String) -> [JSONValue] {
+            guard case .object(let fields) = control(1, "terminal", "Terminal", states: ["focused", "focusable", "multi-line"], action: nil) else { return [] }
+            return [.object(fields + [("text", .object([("content", .string(text))]))])]
+        }
+        let tools = FakeTools(terminal("tester@vm:~$ ")), planner = ScriptedPlanner([step("type", id: 0, text: "make")])
+        tools.window.app = "org.gnome.Ptyxis.desktop"
+        tools.onAct = { tools, tool in if tool == "press_key" { tools.tree = terminal("tester@vm:~$ make\nworking\n\(last)\n\n") } }
+        var before = Conversation()
+        before.terminals = [1]
+        _ = run(planner, tools, picks: nil, after: before)
+        #expect(tools.acted.contains("press_key") && planner.prompts.last?.contains("no new prompt yet") == runs)
+    }
+
+    @Test("A window that does not answer is waited for, but not forever", arguments: [true, false])
+    func unanswered(comesBack: Bool) {
+        let tools = FakeTools(shop)
+        var asked = 0
+        tools.dialogs = {
+            asked += 1
+            if asked > 20, comesBack { return [] }
+            throw SkyfallError("I can't read this window: \(ScreenReader.unanswered)")
+        }
+        let result = run(ScriptedPlanner([]), tools, picks: nil, configure: { ($0.settle, $0.answerLimit) = (0.01, comesBack ? 5 : 0.3) })
+        #expect((result == .answered("all done")) == comesBack && asked > 20)
+    }
+
     /// A field that takes keys only, as in Chrome.
     private static func byKeys(_ name: String, _ states: [String] = [], holds: String = "") -> JSONValue {
         guard case .object(let fields) = control(1, "entry", name, states: ["editable", "focusable"] + states, action: nil) else { return .null }
@@ -866,7 +907,7 @@ struct OpenAgentTests {
         ["HB-1054 Ada Park Delayed", "Ben Okafor", "The Verge", "all the news", "Ada Park, Floor 4"].forEach { names.learn($0) }
         #expect(names.mixedUp(in: "Ada Kim has the most: $1,898.")?.said == "Ada Kim")
         #expect(names.mixedUp(in: "Ada Kim")?.seen == ["Ada Park"])
-        for fine in ["Ada Park has the most", "The Arc browser", "Ben. Then Ada, Karl", "Karl Berg is new", "Ada (Floor 4)", "ada kim"] {
+        for fine in ["Ada Park has the most", "The Arc browser", "Ben. Then Ada, Karl", "Karl Berg is new", "Ada (Floor 4)", "ada kim", "'Ada Park'", "Ada Park's desk"] {
             #expect(names.mixedUp(in: fine) == nil, "\(fine)")
         }
         let tools = FakeTools([control(1, "button", "Ada Park"), control(2, "text box", "To", states: ["editable"], action: nil)])

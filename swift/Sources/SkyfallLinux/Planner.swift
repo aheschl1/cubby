@@ -109,7 +109,8 @@ enum PlannerPrompt {
             - A terminal is for what the goal needs a command for. "type" puts command lines into its text area and always \
             runs them, one after the other without a look in between, also after one that failed; a script goes in whole, as a \
             here-document. The output is in the text area on the next screen. What may ask you something, or decides what \
-            comes next, goes last. Never use sudo.
+            comes next, goes last. Never use sudo. A script that changes a file of the person's keeps all else in it, its looks \
+            too, and writes a new file first, which takes the place of the old one only once it is right.
             """ : "\n- Terminals are off limits.")
     }
 
@@ -351,9 +352,10 @@ enum PlannerPrompt {
         """
         You want to finish with: "\(summary)"
         Check it first, as somebody who did not do the work. Take the goal part by part: is it met, and what proves it? Your \
-        notes and what you typed prove nothing: compare the result, as it is now, with the source it came from. Did you open \
-        everything that the goal names or that a page or file on the way points to, rules and remarks included? Were sums and \
-        counts done by the computer and not in your head? Is everything else still as it was? Checking means looking only: never do a finished step again to prove it, since that \
+        notes, your plan and what you typed prove nothing: hold every value of the result, as it is now, against the source it \
+        came from, and every limit against where it is stated. What did you see mentioned but never open: rules, remarks, \
+        another page or file? Open it now. Were sums and counts done by the computer? Name every change you made: which one \
+        did the goal not ask for? Undo that. Is all else as it was, the looks of a file included? Checking means looking only: never do a finished step again to prove it, since that \
         sends, books or adds it twice. If any part is not proven, look at the source or the result now, or repair it. \
         If all is proven, finish with "done".
         """

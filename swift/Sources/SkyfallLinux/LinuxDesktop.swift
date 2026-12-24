@@ -295,9 +295,9 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
                 if how == .add, holds, let ref = element.node?.ref { try reader.moveToEnd(ref) }
                 try act("type_text", target(element, screen) + [("text", .string(text)), ("delivery", .string("background"))])
             }
-        } catch let error as SkyfallError where keyboard && "\(error)".contains("does not expose") {
+        } catch let error as SkyfallError where keyboard && "\(error)".contains("does not expose") || replaces && "\(error)".contains("did not match") {
             // Chrome's fields take no text from accessibility tools, and say so
-            // before anything happened. Keys work.
+            // before anything happened. Others say yes and keep what they had. Keys work.
             try typeByKeys(text, into: element, on: screen, replacing: replaces)
         }
     }
@@ -316,6 +316,13 @@ public final class LinuxDesktop: Desktop, @unchecked Sendable {
     func typeCommand(_ line: String, on screen: Screen, allowKeyboard: Bool) throws {
         guard screen.focused?.node?.isTerminal == true else { throw SkyfallError("The terminal does not have the focus. Click into it first.") }
         try typeAtFocus(line + "\n", on: screen, allowKeyboard: allowKeyboard)
+    }
+
+    /// The end of the line that a terminal waits for a command with; nil when
+    /// the last line doesn't look like one.
+    static func prompt(_ screen: Screen) -> Character? {
+        guard let node = screen.focused?.node, node.isTerminal, let end = node.value?.last(where: { !$0.isWhitespace }) else { return nil }
+        return end.isLetter || end.isNumber ? nil : end
     }
 
     static let maxPages = 4

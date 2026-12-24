@@ -136,6 +136,10 @@ extension Agent {
             var agreed: [String: Int] = [:]
             /// Names it has seen, and those it was told about.
             var names = Names(), doubted: Set<String> = []
+            /// How the prompt of each terminal window ends.
+            var prompts: [Int: Character] = [:]
+            /// What the commands so far may be about to change.
+            var copies: [Before] = []
             names.learn(goal)
             for turn in past { names.learn(turn.user) }
             /// What to tell the planner about a name it seems to have made up.
@@ -426,6 +430,9 @@ extension Agent {
                     continue
                 }
                 do {
+                    if shell, step.kind == .type, let store = options.copies {
+                        copies.append(Before(step.text, in: store, from: Before.shellFolders(), home: FileManager.default.homeDirectoryForCurrentUser))
+                    }
                     let acted: Void? = try inbox.act {
                         log("\(steps + 1). \(done)\(sure)")
                         steps += 1
@@ -484,6 +491,17 @@ extension Agent {
                     do { screen = try desktop.readBack(screen, to: step.text, after: now) } catch let stop as HardStop { throw stop } catch {}
                 }
                 var outcome = "\(steps). \(done)"
+                if shell, step.kind == .type, screen.windowId == now.windowId {
+                    let prompt = prompts[now.windowId] ?? LinuxDesktop.prompt(now)
+                    prompts[now.windowId] = prompt
+                    let isThrough = prompt == nil || LinuxDesktop.prompt(screen) == prompt
+                    if isThrough {
+                        outcome += copies.map { $0.news() }.joined()
+                        copies = []
+                    } else {
+                        outcome += " -> no new prompt yet: it still runs, or waits for an answer, and gets whatever you type next. A program with a window of its own needs & at the end"
+                    }
+                }
                 if case .open(let app) = current, DesktopEntries.bareId(screen.appId) != DesktopEntries.bareId(app.bundleId) || screen.isOwn {
                     // Not futile: opening it again may be what it takes.
                     outcome += " -> a window came up and closed again, so it may still be starting: wait, then open it again"

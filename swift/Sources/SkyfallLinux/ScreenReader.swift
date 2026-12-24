@@ -220,6 +220,8 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
         def strings(*values): return ("s" * len(values), b"".join(pad(text(v), 4) for v in values[:-1]) + text(values[-1]))
         """#
 
+    static let unanswered = "a part of the screen did not answer"
+
     private static let program = #"""
         import functools, json, os, select, socket, struct, sys, time
         from urllib.parse import unquote
@@ -520,7 +522,7 @@ public final class ScreenReader: TreeReader, @unchecked Sendable {
                     continue
                 reply = {"tree": read(request["read"], request["title"]), "dialogs": dialogs()}
                 if missed:
-                    reply = {"error": "a part of the screen did not answer"}
+                    reply = {"error": "\#(unanswered)"}
             except Exception as error:
                 reply = {"error": str(error)}
             print(json.dumps(reply))

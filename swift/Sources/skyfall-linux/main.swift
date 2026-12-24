@@ -159,6 +159,7 @@ do {
     }
     guard !goal.isEmpty else { fail(usage) }
     if options.live { try requireLiveHost(allowed: environment["SKYFALL_LIVE_HOST"]) }
+    options.copies = environment["HOME"].map { URL(fileURLWithPath: "\($0)/.local/share/skyfall/before") }
 
     let lock = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
     guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { fail("Another request is running.") }
